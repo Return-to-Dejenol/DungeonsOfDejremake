@@ -91,6 +91,11 @@ enum Dialog {
     Give(Option<usize>, Option<u64>),
     /// Teleport or Displacement: the offsets, picked with +/- (the original typed them).
     Teleport,
+    /// A spell's target (fn16A0's SPELL, SPELLHEAL, SPELLRAISE, COMP, LOCATE, FETCH):
+    /// the caster, the spell, the mode and the names listed.
+    CastOn(usize, usize, u8, Vec<String>),
+    /// "Swap Items" (S): two pack slots.
+    Swap,
     /// Cloud saves: the server and the sync code.
     Sync,
     /// A character changed here and on another device: keep which?
@@ -137,6 +142,8 @@ enum Deed {
     CleanLogText(bool),
     /// Save a new character with stat points left: its password comes next.
     Points,
+    /// Ask a party member to leave (sub1547).
+    Dismiss(usize),
     /// Download and install a newer release.
     #[cfg(any(windows, target_os = "android"))]
     Update,
@@ -199,6 +206,14 @@ struct App {
     info: Option<(usize, u8, u8)>,
     /// Exchange Items: the loaded character and the other, until saved or cancelled.
     swap: Option<Box<[Character; 2]>>,
+    /// The monster group the controlled character targets (gv1E66 @4; keys 1-4).
+    aim: u8,
+    /// A key standing for a window's button this frame: the form and the button.
+    press: Option<(&'static str, String)>,
+    /// The others in the party's room, from the saves: (floor, area), alive, dead.
+    room: Option<((usize, i16), usize, usize)>,
+    /// Where the party was when the AutoMap last followed it (Auto Change Lev).
+    automap_at: game::Pos,
 }
 
 /// Clean Guild Log (sub316B): only the last 50 entries stay; the rest may go to
@@ -327,6 +342,10 @@ impl App {
             res_bar: false,
             swap: None,
             info: None,
+            aim: 0,
+            press: None,
+            room: None,
+            automap_at: game::Pos::default(),
         }
     }
 
@@ -1127,6 +1146,7 @@ impl App {
                     Deed::Leave => Some(0x7983_6105),
                     Deed::Drop(..) => Some(0x7a33_21db),
                     Deed::Points => Some(0x7450_fa46),
+                    Deed::Dismiss(_) => Some(0xfa2f_3260),
                     Deed::CleanLog => Some(0x8cf3_cd66),
                     Deed::CleanLogText(_) => Some(0xfb87_937f),
                     Deed::Forfeit(_) => Some(0x6a45_dbf2),
@@ -1146,6 +1166,12 @@ impl App {
                 {
                     match deed {
                         Deed::Points | Deed::Leave => {}
+                        Deed::Dismiss(i) => {
+                            if let Some(c) = g.dismiss(i) {
+                                let _ = c.save(&saves());
+                                self.sel = 0;
+                            }
+                        }
                         Deed::CleanLog => self.dialog = Some(Dialog::Confirm(format!("{}GUILDLOG.TXT?", d.t(0xbbd2_48ce)), Deed::CleanLogText(true))),
                         Deed::CleanLogText(_) => clean_log(g, d, true),
                         Deed::Raise(i) => g.raise(d, i),
@@ -1239,6 +1265,8 @@ impl App {
             Dialog::MorgueGrab(names) => self.morgue_grab(desk, ctx, d, &names),
             Dialog::Macros(i) => self.macros(desk, ctx, d, i),
             Dialog::Teleport => self.teleport(desk, ctx, d, t),
+            Dialog::CastOn(who, s, mode, names) => self.cast_on(desk, ctx, d, t, who, s, mode, &names),
+            Dialog::Swap => self.swap_items(desk, ctx, d),
             Dialog::Sync => self.sync_dialog(desk, ctx),
             Dialog::Clash => self.clash(desk, ctx, d),
         };
@@ -1618,6 +1646,7 @@ impl App {
         } else {
             stats::arrange(desk);
         }
+        self.keys(desk, ctx, d);
         if self.screen == Screen::Town {
             self.town(desk, ctx, d, t);
         } else {

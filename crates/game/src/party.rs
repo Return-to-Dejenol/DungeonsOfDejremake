@@ -236,6 +236,7 @@ impl App {
         let mut v = View::default();
         v.caption = Some(d.t(0xb5bc_a695).into());
         v.text("lblQuestion", d.t(0x2113_adde)).show("txtQuestion", false).show("cmbCharacter", true).items("cmbCharacter", names.clone());
+        nobody(desk, &mut v, d, names.is_empty());
         let ev = desk.window(ctx, "frmInteract", v, true);
         if ev.click("cmdOK")
             && let Some(n) = desk.state("frmInteract", "cmbCharacter").sel.and_then(|i| names.get(i)).cloned()
@@ -260,6 +261,7 @@ impl App {
         let mut v = View::default();
         v.caption = Some(d.t(0xa4d5_c426).into());
         v.text("lblQuestion", d.t(0x2113_adde)).show("txtQuestion", false).show("cmbCharacter", true).items("cmbCharacter", names.to_vec());
+        nobody(desk, &mut v, d, names.is_empty());
         let ev = desk.window(ctx, "frmInteract", v, true);
         if ev.click("cmdOK")
             && let Some(n) = desk.state("frmInteract", "cmbCharacter").sel.and_then(|i| names.get(i))
@@ -333,6 +335,15 @@ impl App {
             return true;
         }
         ev.click("cmdCancel") || ev.closed
+    }
+}
+
+/// An empty JOIN or PICKUP list (frmInteract's Form_Resize): "No other characters in the
+/// area!" in the greyed list, OK greyed.
+fn nobody(desk: &mut Desk, v: &mut View, d: &GameData, empty: bool) {
+    if empty {
+        desk.state("frmInteract", "cmbCharacter").sel = Some(0);
+        v.items("cmbCharacter", vec![d.t(0xdf4c_c09c).into()]).enable("cmbCharacter", false).enable("cmdOK", false);
     }
 }
 

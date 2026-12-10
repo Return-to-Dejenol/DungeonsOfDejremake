@@ -326,6 +326,7 @@ pub fn item_name(d: &GameData, h: &Held) -> String {
 fn target_ally(g: &Game, t: Target, caster: usize) -> usize {
     match t {
         Target::Myself => caster,
+        Target::Member(j) if usize::from(j) < g.party.len() => usize::from(j),
         _ => (0..g.party.len()).filter(|&j| g.party[j].alive()).min_by_key(|&j| 100 * g.party[j].hp / g.party[j].max_hp.max(1)).unwrap_or(caster),
     }
 }
@@ -400,6 +401,60 @@ pub fn teleport(g: &mut Game, d: &GameData, t: &Tuning, offsets: Option<(i32, i3
     spell_sound(g, &d.spells[s], None);
     g.set_pos(d, to);
     g.arrive(d, t, p);
+}
+
+/// Locate (effect 14) or Fetch (15) on the character the player named (mdrcharCastSpell's
+/// LOCATE and FETCH). Locate tells how far right, forward (the way the party faces) and
+/// down it is, within 3 floors, or that it is in the city; Fetch brings a body on this
+/// floor to the party's square. `c` is the character's name and where it is (where its
+/// body lies); a fetched body's new place comes back.
+pub fn seek(g: &mut Game, d: &GameData, t: &Tuning, i: usize, s: usize, c: (&str, Pos)) -> Option<Pos> {
+    if !castable(&g.party[i], d, t, s) {
+        cast(g, d, t, i, s, Target::Myself);
+        return None;
+    }
+    if !gate(g, d, i, s) {
+        return None;
+    }
+    let sp = &d.spells[s];
+    g.party[i].sp -= sp_cost(&g.party[i], d, s);
+    let line = if g.fight.is_none() && g.party.len() == 1 { format!("\"{}\"{}", sp.name, d.t(0x408b_8649)) } else { format!("{} casts {}.", g.party[i].name, sp.name) };
+    g.say(line);
+    if i == 0 {
+        spell_sound(g, sp, None);
+    }
+    let (me, name, at) = (g.pos(), format!("\"{}\"", c.0), c.1);
+    if sp.effect % 200 == 15 {
+        // On this floor (or past the last), to the party's square.
+        if at.floor != me.floor && at.floor <= d.floors.len() {
+            g.say(format!("{name}{}", d.t(0x01f0_99e3)));
+            return None;
+        }
+        g.say(format!("{}{name}{}", d.t(0x969d_0064), d.t(0x7235_9afd)));
+        return Some(Pos { facing: at.facing, ..me });
+    }
+    g.say(locate_line(d, me, &name, at));
+    None
+}
+
+/// Locate's answer for a character at `at`, from the party at `me` (mdrcharCastSpell).
+pub(crate) fn locate_line(d: &GameData, me: Pos, name: &str, at: Pos) -> String {
+    if at.floor.abs_diff(me.floor) > 3 {
+        return format!("{name}{}", d.t(0x89b2_f25b));
+    }
+    if at.floor == 0 {
+        return format!("{name}{}", d.t(0x4610_062a));
+    }
+    let (dx, dy) = (at.x as i64 - me.x as i64, at.y as i64 - me.y as i64);
+    let (right, fwd) = match me.facing % 4 {
+        0 => (dx, dy),
+        1 => (-dy, dx),
+        2 => (-dx, -dy),
+        _ => (dy, -dx),
+    };
+    // Facing north the original has two spaces before "and down".
+    let down = d.t(if me.facing % 4 == 0 { 0xd2d5_4878 } else { 0xba09_ee62 });
+    format!("{name}{}{right}{}{fwd}{down}{}.", d.t(0x245a_5613), d.t(0x072c_223a), at.floor as i64 - me.floor as i64)
 }
 
 /// A spell's sound by its class (sub1005): fire, cold (a blast too from level 7),
@@ -559,6 +614,14 @@ fn effect(g: &mut Game, d: &GameData, t: &Tuning, i: usize, s: usize, item: i16,
     }
     match kind(sp) {
         Some(Magic::Heal | Magic::MassHeal) => {
+            // A companion named with frmInteract's buttons (mdrcharCastSpell).
+            if let (Target::Companion(k), false) = (target, sp.effect >= 200) {
+                let heal = (hits(&mut g.party[i], sp, heal_level, true) as f32 * stat_bonus(&g.party[i], WIS)) as i32;
+                if let Some(c) = g.party[i].companions.get_mut(usize::from(k)) {
+                    c.hp = (c.hp + heal.max(0)).min(c.max_hp);
+                }
+                return;
+            }
             let who: Vec<usize> = if sp.effect >= 200 { g.living() } else { vec![target_ally(g, target, i)] };
             for j in who {
                 let heal = (hits(&mut g.party[i], sp, heal_level, true) as f32 * stat_bonus(&g.party[i], WIS)) as i32;
@@ -572,7 +635,10 @@ fn effect(g: &mut Game, d: &GameData, t: &Tuning, i: usize, s: usize, item: i16,
             return;
         }
         Some(Magic::Cure) => {
-            let j = (0..g.party.len()).find(|&j| g.party[j].alive() && (g.party[j].status.poison + g.party[j].status.disease + g.party[j].status.paralysis) > 0).unwrap_or(i);
+            let j = match target {
+                Target::Member(j) if usize::from(j) < g.party.len() => usize::from(j),
+                _ => (0..g.party.len()).find(|&j| g.party[j].alive() && (g.party[j].status.poison + g.party[j].status.disease + g.party[j].status.paralysis) > 0).unwrap_or(i),
+            };
             let st = &mut g.party[j].status;
             match sp.effect {
                 1 => st.poison = 0,
@@ -586,13 +652,24 @@ fn effect(g: &mut Game, d: &GameData, t: &Tuning, i: usize, s: usize, item: i16,
             // fn13D7's odds on the body's CON (Raise Dead +10, Resurrect +30); a failure
             // may bring complications, which raise anyway (fn11A1).
             // Only Resurrect pulls a body from rock, at 10% (fn13D7), with complications.
-            if let Some(j) = (0..g.party.len()).find(|&j| matches!(g.party[j].life, Life::Dead(_))).filter(|&j| g.party[j].rocked && sp.effect != 22) {
+            // The one named ("Cast on Who?"), else the first dead member, then companion.
+            let member = match target {
+                Target::Member(j) => Some(usize::from(j)).filter(|&j| j < g.party.len() && matches!(g.party[j].life, Life::Dead(_))),
+                Target::Companion(_) => None,
+                _ => (0..g.party.len()).find(|&j| matches!(g.party[j].life, Life::Dead(_))),
+            };
+            if let Some(j) = member.filter(|&j| g.party[j].rocked && sp.effect != 22) {
                 return g.tell(j, CHAR_HIT, d.t(0xc17a_78ef).into(), None);
             }
-            let Some(j) = (0..g.party.len()).find(|&j| matches!(g.party[j].life, Life::Dead(_))) else {
+            let Some(j) = member else {
                 // A dead companion: 85 + its CON (98 at most), else it is lost; Resurrect
                 // restores it fully, the others to 1 hit (mdrcharCastSpell).
-                let Some((o, k)) = (0..g.party.len()).find_map(|o| g.party[o].companions.iter().position(|c| c.hp <= 0).map(|k| (o, k))) else { return };
+                let comp = match target {
+                    Target::Companion(k) => Some((i, usize::from(k))).filter(|&(o, k)| g.party[o].companions.get(k).is_some_and(|c| c.hp <= 0)),
+                    Target::Member(_) => None,
+                    _ => (0..g.party.len()).find_map(|o| g.party[o].companions.iter().position(|c| c.hp <= 0).map(|k| (o, k))),
+                };
+                let Some((o, k)) = comp else { return };
                 let con = i32::from(d.monsters[g.party[o].companions[k].monster].stats[3]);
                 let ok = (g.party[i].rnd() * 100.0).floor() as i32 <= (85 + con).min(98);
                 let c = &mut g.party[o].companions[k];
@@ -694,10 +771,10 @@ fn effect(g: &mut Game, d: &GameData, t: &Tuning, i: usize, s: usize, item: i16,
             g.lost.dir = false;
         }
         (_, 14 | 15) => {
-            // Locate: how far right, forward and down each lost member lies.
+            // Locate with no one named (an item's, `seek` asks): each dead member.
             let at = g.pos();
             let lost: Vec<String> = g.party.iter().filter_map(|m| match m.life {
-                Life::Dead(p) => Some(format!("\"{}\"{}{}{}{}{}{}.", m.name, d.t(0x245a_5613), p.x as i64 - at.x as i64, d.t(0x072c_223a), p.y as i64 - at.y as i64, d.t(0xba09_ee62), p.floor as i64 - at.floor as i64)),
+                Life::Dead(p) => Some(locate_line(d, at, &format!("\"{}\"", m.name), p)),
                 _ => None,
             }).collect();
             if lost.is_empty() {
@@ -738,8 +815,22 @@ fn effect(g: &mut Game, d: &GameData, t: &Tuning, i: usize, s: usize, item: i16,
         // spell level) / 5), Life Domination for life (mdrcharCastSpell).
         (8, _) => {
             let bind = if sp.effect == 150 { 100.0 } else { f64::from(sp.level) + ((10.0 + p) / 5.0).ln() };
-            if let Some(c) = g.party[i].companions.iter_mut().min_by_key(|c| c.bind) {
+            // The companion named ("Cast on Which Companion?"), else the least bound.
+            let k = match target {
+                Target::Companion(k) => Some(usize::from(k)).filter(|&k| k < g.party[i].companions.len()),
+                _ => (0..g.party[i].companions.len()).min_by_key(|&k| g.party[i].companions[k].bind),
+            };
+            if let Some(k) = k {
+                let name = format!("\"{}\"", d.monsters[g.party[i].companions[k].monster].name);
+                let c = &mut g.party[i].companions[k];
+                let had = c.bind;
                 c.bind = c.bind.max(bind as i16);
+                let line = match () {
+                    _ if sp.effect == 150 => format!("{name}{}", d.t(0x70b2_c939)),
+                    _ if had >= bind as i16 => format!("\"{}\"{}", sp.name, d.t(0x25a4_3b1f)),
+                    _ => format!("\"{}\"{}{}{}{}.", sp.name, d.t(0x63f4_bd25), k + 1, d.t(0x1e65_b5ce), bind as i16),
+                };
+                g.say(line);
             }
         }
         _ => offensive(g, d, t, i, s, p, target),
