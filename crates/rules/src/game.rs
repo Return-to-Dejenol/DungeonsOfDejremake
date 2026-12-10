@@ -988,6 +988,10 @@ impl Character {
                 continue;
             }
             let o = &self.items[s];
+            // A worn item stays where it is.
+            if o.equipped {
+                continue;
+            }
             let why = match () {
                 _ if data.items[o.item].kind != data.items[h.item].kind => 0x43b6_8cae,
                 _ if o.item != h.item => 0x7fa1_521c,
@@ -1420,6 +1424,8 @@ impl Game {
             Life::Dead(_) => return Err(data.t(0x44ef_8a7c).into()),
             Life::Alive => return Err(data.t(0x7b58_07f4).into()),
         }
+        // A dead companion carried is left behind for the character (mdrcharGetCarry).
+        self.party[i].companions.retain(|c| c.hp > 0);
         if let Some(mut b) = self.party[i].carrying.replace(Box::new(body)) {
             b.life = Life::InMorgue;
             self.dropped.push(*b);

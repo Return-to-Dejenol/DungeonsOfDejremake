@@ -574,7 +574,11 @@ impl App {
             (_, Some(j)) => self.cast_at(d, t, who, s, Target::Member(j as u8)),
             // A body lying here, raised where it lies.
             (_, None) => {
-                let Ok(body) = load(&n) else { return true };
+                let Ok(mut body) = load(&n) else { return true };
+                // Raised where it lies (a wiped party's files keep that only in Dead).
+                if let Life::Dead(p) = body.life {
+                    body.pos = p;
+                }
                 let g = self.game.as_mut().unwrap();
                 g.party.push(body);
                 magic::cast(g, d, t, who, s, Target::Member((g.party.len() - 1) as u8));
