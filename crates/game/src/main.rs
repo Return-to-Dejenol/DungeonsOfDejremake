@@ -72,6 +72,8 @@ enum Dialog {
     MorgueWho(u16),
     /// The rescue's "Last known coords?" for party member i.
     MorgueWhere(usize),
+    /// The Morgue's Grab Body: "Pickup Character" among the bodies there.
+    MorgueGrab(Vec<String>),
     Macros(usize),
     /// The Control Panel (F10): the character's options, window control, Game Options.
     Panel,
@@ -117,8 +119,15 @@ enum Deed {
     Rescue(usize, (i32, i32, i32)),
     /// Party member, guild.
     Join(usize, usize),
-    /// Bind the lead's companion tighter.
-    Bind(usize),
+    /// Bind a party member's companion tighter.
+    Bind(usize, usize),
+    /// Realign a party member's pack item (slot, alignment 1-3) or companion (0-2).
+    Realign(usize, usize, u8),
+    RealignComp(usize, usize, i16),
+    /// The Seer's search: its button, whom or what, the fee.
+    Seer(u16, usize, u64),
+    /// Leave the city for the main menu.
+    Leave,
     /// Party member, item slot.
     Drop(usize, usize),
     /// File for forfeit of a party member's quest.
@@ -1112,7 +1121,10 @@ impl App {
                     Deed::Join(..) => Some(0x705d_1626),
                     Deed::Raise(_) => Some(0x80cc_be6c),
                     Deed::Rescue(..) => Some(0x76da_125a),
-                    Deed::Bind(_) => Some(0x3e5c_ab8c),
+                    Deed::Bind(..) => Some(0x3e5c_ab8c),
+                    Deed::Realign(..) | Deed::RealignComp(..) => Some(0x4c34_6180),
+                    Deed::Seer(b, ..) => Some([0x5419_4337, 0x5419_4337, 0xeabe_3cb9, 0x3bd0_9e0e][usize::from(b.min(3))]),
+                    Deed::Leave => Some(0x7983_6105),
                     Deed::Drop(..) => Some(0x7a33_21db),
                     Deed::Points => Some(0x7450_fa46),
                     Deed::CleanLog => Some(0x8cf3_cd66),
@@ -1126,11 +1138,14 @@ impl App {
                 if ev.click("cmdOK") && deed == Deed::Points {
                     self.dialog = Some(Dialog::Pass(Pass::New(self.draft.name.clone(), None)));
                 }
+                if ev.click("cmdOK") && deed == Deed::Leave {
+                    self.leave_city();
+                }
                 if ev.click("cmdOK")
                     && let Some(g) = self.game.as_mut()
                 {
                     match deed {
-                        Deed::Points => {}
+                        Deed::Points | Deed::Leave => {}
                         Deed::CleanLog => self.dialog = Some(Dialog::Confirm(format!("{}GUILDLOG.TXT?", d.t(0xbbd2_48ce)), Deed::CleanLogText(true))),
                         Deed::CleanLogText(_) => clean_log(g, d, true),
                         Deed::Raise(i) => g.raise(d, i),
@@ -1152,10 +1167,24 @@ impl App {
                                 }
                             }
                         }
-                        Deed::Bind(k) => {
-                            if let Err(e) = g.rebind(d, k) {
+                        Deed::Bind(i, k) => {
+                            if let Err(e) = g.rebind(d, i, k) {
                                 self.boxes.push((d.t(0x3e5c_ab8c).into(), e));
                             }
+                        }
+                        Deed::Realign(i, slot, to) => {
+                            if let Err((title, e)) = g.realign(d, i, slot, to) {
+                                self.boxes.push((d.t(title).into(), e));
+                            }
+                        }
+                        Deed::RealignComp(i, k, to) => {
+                            if let Err((title, e)) = g.realign_companion(d, i, k, to) {
+                                self.boxes.push((d.t(title).into(), e));
+                            }
+                        }
+                        Deed::Seer(b, what, cost) => {
+                            let (title, text) = g.seer(d, b, what, cost);
+                            self.boxes.push((d.t(title).into(), text));
                         }
                         Deed::Join(i, guild) => match g.party[i].join(d, guild) {
                             Ok(s) => {
@@ -1207,6 +1236,7 @@ impl App {
             Dialog::Seer(b) => self.seer(desk, ctx, d, b),
             Dialog::MorgueWho(b) => self.morgue_who(desk, ctx, d, b),
             Dialog::MorgueWhere(i) => self.morgue_where(desk, ctx, d, i),
+            Dialog::MorgueGrab(names) => self.morgue_grab(desk, ctx, d, &names),
             Dialog::Macros(i) => self.macros(desk, ctx, d, i),
             Dialog::Teleport => self.teleport(desk, ctx, d, t),
             Dialog::Sync => self.sync_dialog(desk, ctx),

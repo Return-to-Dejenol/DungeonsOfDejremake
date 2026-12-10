@@ -324,10 +324,11 @@ impl App {
         let ev = desk.window(ctx, "frmInteract", v, true);
         if ev.click("cmdOK") || ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             let q = std::mem::take(&mut desk.state("frmInteract", "txtQuestion").text);
-            if let Some(g) = self.game.as_mut() {
-                let (title, text) = g.seer(d, button, q.trim());
-                self.boxes.push((d.t(title).into(), text));
-                self.persist();
+            // It names the fee and asks before charging (cmdCommand_Click).
+            match self.game.as_mut().map(|g| g.seer_offer(d, button, q.trim())) {
+                Some(Ok((what, cost, ask))) => self.dialog = Some(crate::Dialog::Confirm(ask, crate::Deed::Seer(button, what, cost))),
+                Some(Err((title, text))) => self.boxes.push((d.t(title).into(), text)),
+                None => {}
             }
             return true;
         }

@@ -771,6 +771,7 @@ impl Game {
         self.hall.check(data, crate::hall::CREATURE, &name, i64::from(data.monsters[monster].id));
         for j in self.living() {
             if self.party[j].quest == Some(monster) {
+                self.party[j].quest_done = Some(monster);
                 self.party[j].quest = None;
                 let line = if self.party.len() == 1 {
                     data.t(0xaafc_760f).into()

@@ -1007,16 +1007,17 @@ pub fn companion_buy_price(d: &GameData, m: usize, s: u8) -> u64 {
 impl Game {
     /// Holding & Confinement (FRMCITYC) in the original's words: Ok is the Messages
     /// line, Err a message box (title's text id, text).
-    /// The buyer picks one of the alignments in stock, `al` (0 good, 1 neutral, 2 evil).
-    pub fn buy_companion(&mut self, d: &GameData, m: usize, al: usize) -> Result<String, (u32, String)> {
+    /// Member i, the current character, buys one of the alignments in stock, `al` (0
+    /// good, 1 neutral, 2 evil); each service acts on the current character's companions.
+    pub fn buy_companion(&mut self, d: &GameData, i: usize, m: usize, al: usize) -> Result<String, (u32, String)> {
         const BUY: u32 = 0x802c_c741;
         let al = al.min(2);
         let s = self.store.companions.get(m).map_or(0, |n| n[al]);
         if s == 0 {
             return Err((BUY, "None left.".into()));
         }
-        let price = crate::store::cha_buy(&self.party[0], d, companion_buy_price(d, m, s));
-        let lead = &mut self.party[0];
+        let price = crate::store::cha_buy(&self.party[i], d, companion_buy_price(d, m, s));
+        let lead = &mut self.party[i];
         if lead.companions.len() >= MAX_COMPANIONS {
             return Err((BUY, d.t(0xa7db_2fb7).into()));
         }
@@ -1033,23 +1034,23 @@ impl Game {
         Ok(format!("{}{}{}{}.", d.t(0x582d_1544), lead.companions.len(), d.t(0xfa28_fdd2), d.monsters[m].name))
     }
 
-    /// What Confinement pays for the lead's companion k (fn33FA): 0.9 x value / (s + 1.15)
+    /// What Confinement pays for member i's companion k (fn33FA): 0.9 x value / (s + 1.15)
     /// / (its identification level + 1).
-    pub fn companion_sell_price(&self, d: &GameData, k: usize) -> u64 {
-        let c = &self.party[0].companions[k];
+    pub fn companion_sell_price(&self, d: &GameData, i: usize, k: usize) -> u64 {
+        let c = &self.party[i].companions[k];
         // The count in its alignment, 1 when only others have some (fn33FA).
         let n = self.store.companions.get(c.monster).copied().unwrap_or_default();
         let s = match n[c.alignment(d).clamp(0, 2) as usize] {
             0 if n.iter().any(|&x| x > 0) => 1,
             s => s,
         };
-        crate::store::cha_sell(&self.party[0], d, (0.9 * companion_value(d, c.monster) / (f64::from(s.min(9)) + 1.15) / (f64::from(c.id) + 1.0)).round_ties_even() as u64)
+        crate::store::cha_sell(&self.party[i], d, (0.9 * companion_value(d, c.monster) / (f64::from(s.min(9)) + 1.15) / (f64::from(c.id) + 1.0)).round_ties_even() as u64)
     }
 
     /// One identification of companion k (fn33E9): 0.13 x value / ((s/2 + 1) x 0.9) /
     /// level + 1; 0 when known.
-    pub fn companion_id_price(&self, d: &GameData, k: usize) -> u64 {
-        let c = &self.party[0].companions[k];
+    pub fn companion_id_price(&self, d: &GameData, i: usize, k: usize) -> u64 {
+        let c = &self.party[i].companions[k];
         if c.id == 0 {
             return 0;
         }
@@ -1058,36 +1059,40 @@ impl Game {
     }
 
     /// Realigning companion k to `to` (0-2) costs 0.72 x its value, twice that across two
-    /// steps (frmCityCStore's Realign).
-    pub fn realign_companion(&mut self, d: &GameData, k: usize, to: i16) -> Result<String, (u32, String)> {
-        let c = &self.party[0].companions[k];
-        let cost = (0.72 * companion_value(d, c.monster) * if c.alignment(d).abs_diff(to) > 1 { 2.0 } else { 1.0 }).round_ties_even() as u64;
-        let lead = &mut self.party[0];
+    /// steps, asked before paying (frmCityCStore's Realign).
+    pub fn companion_realign_cost(&self, d: &GameData, i: usize, k: usize, to: i16) -> u64 {
+        let c = &self.party[i].companions[k];
+        (0.72 * companion_value(d, c.monster) * if c.alignment(d).abs_diff(to) > 1 { 2.0 } else { 1.0 }).round_ties_even() as u64
+    }
+
+    pub fn realign_companion(&mut self, d: &GameData, i: usize, k: usize, to: i16) -> Result<String, (u32, String)> {
+        let cost = self.companion_realign_cost(d, i, k, to);
+        let lead = &mut self.party[i];
         if lead.gold + lead.bank < cost {
-            return Err((0x4c34_6180, d.t(0x22bd_be43).into()));
+            return Err((0x9fa0_af51, d.t(0x22bd_be43).into()));
         }
         lead.pay(cost);
         lead.companions[k].align = Some(to);
         Ok(String::new())
     }
 
-    pub fn identify_companion(&mut self, d: &GameData, k: usize) -> Result<String, (u32, String)> {
-        let cost = self.companion_id_price(d, k);
-        let lead = &mut self.party[0];
+    pub fn identify_companion(&mut self, d: &GameData, i: usize, k: usize) -> Result<String, (u32, String)> {
+        let cost = self.companion_id_price(d, i, k);
+        let lead = &mut self.party[i];
         if lead.gold + lead.bank < cost {
-            return Err((0x4a17_88e0, d.t(0x22bd_be43).into()));
+            return Err((0x5701_4f17, d.t(0x22bd_be43).into()));
         }
         lead.pay(cost);
         lead.companions[k].id = lead.companions[k].id.saturating_sub(1);
         let (m, id) = (lead.companions[k].monster, lead.companions[k].id);
-        self.record_monster(d, m, Some(0), Some(id), None, false);
+        self.record_monster(d, m, Some(i), Some(id), None, false);
         Ok(String::new())
     }
 
     /// Selling: only a monster found in the dungeon (level found above 0) restocks.
-    pub fn sell_companion(&mut self, d: &GameData, k: usize) -> String {
-        let price = self.companion_sell_price(d, k);
-        let lead = &mut self.party[0];
+    pub fn sell_companion(&mut self, d: &GameData, i: usize, k: usize) -> String {
+        let price = self.companion_sell_price(d, i, k);
+        let lead = &mut self.party[i];
         let c = lead.companions.remove(k);
         lead.gold += price;
         if let Some(n) = self.store.companions.get_mut(c.monster).map(|n| &mut n[c.alignment(d).clamp(0, 2) as usize])
@@ -1132,11 +1137,14 @@ impl Game {
     /// The bindsmen raise the binding level by 4 (12 at most) for
     /// power level x 1237 x new level x old level / 4: the new level and the price, or
     /// the original's refusal.
-    pub fn rebind_offer(&self, d: &GameData, k: usize) -> Result<(i16, u64), String> {
-        let c = &self.party[0].companions[k];
+    pub fn rebind_offer(&self, d: &GameData, i: usize, k: usize) -> Result<(i16, u64), String> {
+        let c = &self.party[i].companions[k];
         let b = c.bind.max(1);
-        // Nor will they bind one that joined of its own will.
-        if b >= 12 || c.bind < 0 {
+        // Nor will they bind one that joined of its own will (txtBind_KeyPress).
+        if c.bind < 0 {
+            return Err(d.t(0xc900_fafb).into());
+        }
+        if b >= 12 {
             return Err(d.t(0xf1e5_a47f).into());
         }
         let new = (b + 4).min(12);
@@ -1145,9 +1153,9 @@ impl Game {
 
     /// Binds companion k tighter, once the player has agreed to the price; the refusal is
     /// a message box's text ("Bind Companion").
-    pub fn rebind(&mut self, d: &GameData, k: usize) -> Result<(), String> {
-        let (new, price) = self.rebind_offer(d, k)?;
-        let lead = &mut self.party[0];
+    pub fn rebind(&mut self, d: &GameData, i: usize, k: usize) -> Result<(), String> {
+        let (new, price) = self.rebind_offer(d, i, k)?;
+        let lead = &mut self.party[i];
         if lead.gold + lead.bank < price {
             return Err(d.t(0x22bd_be43).into());
         }

@@ -241,6 +241,9 @@ pub struct Character {
     /// Or bring back this item (index into `GameData::items`).
     #[serde(default)]
     pub quest_item: Option<usize>,
+    /// The quest monster killed, until the next level ("Your quest has been completed.").
+    #[serde(default)]
+    pub quest_done: Option<usize>,
     /// Items kept in the bank, 40 at most (the record's second item list).
     #[serde(default)]
     pub vault: Vec<Held>,
@@ -348,6 +351,7 @@ impl Character {
             age_days: 16 * 365,
             quest: None,
             quest_item: None,
+            quest_done: None,
             vault: Vec::new(),
             rocked: false,
             carrying: None,
@@ -597,6 +601,7 @@ impl Character {
             self.items.remove(slot);
         }
         self.pay(gold);
+        self.quest_done = None;
         let g = &data.guilds[self.guild];
         let highest = self.levels.iter().all(|&l| l <= self.level());
         // Unedited preset macros take up the spells the new level brings.
@@ -891,24 +896,44 @@ impl Character {
         Ok(())
     }
 
-    /// Combine (the store's sub2621): the charges of every other fully identified item
-    /// of this one's kind and alignment, of a used-up type, join it, free.
-    pub fn combine(&mut self, data: &GameData, slot: usize) -> Result<String, String> {
-        let h = self.items[slot].clone();
-        if !crate::magic::consumable(data, h.item) || !h.known() {
+    /// Combine (the store's sub2621): the pack slots listed join the first, free, each of
+    /// the same item, class (a used-up type) and alignment, fully identified. The
+    /// Messages lines (combined, or why one wasn't), or the message box's text.
+    pub fn combine(&mut self, data: &GameData, slots: &[usize]) -> Result<Vec<String>, String> {
+        let slots: Vec<usize> = slots.iter().copied().filter(|&s| s < self.items.len()).collect();
+        if let Some(&s) = slots.iter().find(|&&s| !self.items[s].known()) {
+            return Err(format!("{}{}{}", data.t(0x8896_dc63), s + 1, data.t(0xd806_04b4)));
+        }
+        let Some((&first, rest)) = slots.split_first().filter(|(_, r)| !r.is_empty()) else { return Ok(Vec::new()) };
+        let h = self.items[first].clone();
+        if !crate::magic::consumable(data, h.item) {
             return Err(data.t(0x76a4_1e30).into());
         }
-        let mut sum = 0;
-        for k in (0..self.items.len()).rev() {
-            let o = &self.items[k];
-            if k != slot && o.item == h.item && o.align == h.align && o.known() && !o.equipped {
-                sum += o.charges;
-                self.items.remove(k);
+        let (mut said, mut gone) = (Vec::new(), Vec::new());
+        for &s in rest.iter().filter(|&&s| s != first) {
+            if gone.contains(&s) {
+                continue;
             }
+            let o = &self.items[s];
+            let why = match () {
+                _ if data.items[o.item].kind != data.items[h.item].kind => 0x43b6_8cae,
+                _ if o.item != h.item => 0x7fa1_521c,
+                _ if o.align != h.align => 0xef67_78bd,
+                _ => {
+                    said.push(format!("{}{}{}{}.", data.t(0x758b_a8d6), s + 1, data.t(0x5946_88b1), first + 1));
+                    self.items[first].charges += o.charges;
+                    gone.push(s);
+                    continue;
+                }
+            };
+            said.push(format!("{}{}{}", data.t(0x758b_a8d6), s + 1, data.t(why)));
         }
-        let at = self.items.iter().position(|o| o.item == h.item && o.align == h.align && o.charges == h.charges).unwrap_or(0);
-        self.items[at].charges += sum;
-        Ok(format!("{}{}", data.t(0x5946_88b1), at + 1))
+        // The original emptied the slots; the remake's pack closes up.
+        gone.sort_unstable();
+        for s in gone.into_iter().rev() {
+            self.items.remove(s);
+        }
+        Ok(said)
     }
 
     pub fn deposit(&mut self, gold: u64) {
@@ -1283,6 +1308,44 @@ impl Game {
             return;
         };
         self.say(format!("{}{}{what}{}", self.quoted(0), data.t(0xa8a2_e3b4), data.t(0x2b0c_98f1)));
+    }
+
+    /// The morgue's Grab Body (frmCityMorgue, PICKUP): member i carries a body from the
+    /// morgue (p10B6), the one it carried going back there. Nothing while dead.
+    pub fn grab_body(&mut self, data: &GameData, i: usize, body: Character) -> Result<(), String> {
+        if !self.party[i].alive() {
+            return Ok(());
+        }
+        // frmInteract's checks for PICKUP, in its order.
+        if body.name == self.party[i].name {
+            return Err(data.t(0x3b5f_e47d).into());
+        }
+        match body.life {
+            Life::InMorgue => {}
+            Life::Dead(_) => return Err(data.t(0x44ef_8a7c).into()),
+            Life::Alive => return Err(data.t(0x7b58_07f4).into()),
+        }
+        if let Some(mut b) = self.party[i].carrying.replace(Box::new(body)) {
+            b.life = Life::InMorgue;
+            self.dropped.push(*b);
+        }
+        Ok(())
+    }
+
+    /// A new level's Perception (cmdMake_Click, fn129A): each pack item member i now
+    /// knows better is identified further, told, and recorded in the Library.
+    pub fn reidentify(&mut self, data: &GameData, i: usize) -> Vec<String> {
+        let mut said = Vec::new();
+        for s in 0..self.party[i].items.len() {
+            let item = self.party[i].items[s].item;
+            let knows = crate::treasure::identifies(&self.party[i], data, item);
+            if knows < self.party[i].items[s].id {
+                self.party[i].items[s].id = knows;
+                said.push(format!("{}{}{}{}", data.t(0x2406_18f1), s + 1, data.t(0x797a_2819), crate::magic::item_name(data, &self.party[i].items[s])));
+                self.record_item(item, Some(i), knows, None);
+            }
+        }
+        said
     }
 
     /// Moves member i to place j among the followers (the leader stays first).
@@ -1722,8 +1785,10 @@ impl Game {
     /// 132,567.52 x ln(F + 1) x F for floor F (monsters and items: half of it at their
     /// level, give or take an eighth), paid first; a search fails when d100 < 3 F
     /// (members) or 5 x level, and finds a monster on its own floor: its lair 75% of the
-    /// time, else a room its kind may be in. The answer: a message box's title id and text.
-    pub fn seer(&mut self, data: &GameData, button: u16, name: &str) -> (u32, String) {
+    /// time, else a room its kind may be in. The offer: whom or what was found (member,
+    /// monster or item index), the fee, and the question asked before paying (titled Try
+    /// to Locate, Locate Monster or Locate Item); else the refusal's message box.
+    pub fn seer_offer(&mut self, data: &GameData, button: u16, name: &str) -> Result<(usize, u64, String), (u32, String)> {
         const SORRY: u32 = 0x6255_8b51;
         let fee = |f: f64| 132_567.52 * (f + 1.0).ln() * f;
         let key = name.trim().to_lowercase();
@@ -1731,36 +1796,51 @@ impl Game {
             let hits: Vec<usize> = names.iter().filter(|(_, n)| n.to_lowercase().starts_with(&key)).map(|x| x.0).collect();
             names.iter().find(|(_, n)| n.to_lowercase() == key).map(|x| Ok(x.0)).unwrap_or(match hits.len() { 1 => Ok(hits[0]), 0 => Err(0), _ => Err(2) })
         };
-        let (title, level, what) = match button {
+        let (level, what) = match button {
             0 => {
                 let Some(j) = self.party.iter().position(|m| m.name.to_lowercase() == key) else {
-                    return (SORRY, format!("{}{}{}", data.t(0xf8d3_b5cc), name.trim(), data.t(0x81be_ab38)));
+                    return Err((SORRY, format!("{}{}{}", data.t(0xf8d3_b5cc), name.trim(), data.t(0x81be_ab38))));
                 };
                 let p = match self.party[j].life { Life::Dead(p) => p, _ => self.party[j].pos };
                 if p.floor == 0 {
-                    return (0xde72_1ed6, format!("{}\n{}", data.t(0xb448_8b9d), data.t(0x67ae_99cd)));
+                    return Err((0xde72_1ed6, format!("{}\n{}", data.t(0xb448_8b9d), data.t(0x67ae_99cd))));
                 }
-                (0xf803_76b8, p.floor as i16, Some(j))
+                (p.floor as i16, j)
             }
             2 => match unique(data.monsters.iter().enumerate().skip(1).map(|(i, m)| (i, m.name.as_str())).collect()) {
-                Err(0) => return (SORRY, format!("{}{}{}", data.t(0xf8d3_b5cc), name.trim(), data.t(0x81be_ab38))),
-                Err(_) => return (SORRY, data.t(0x8882_45d2).into()),
-                Ok(m) if data.monsters[m].level > 12 => return (SORRY, data.t(0x243e_9ebd).into()),
-                Ok(m) => (0xeabe_3cb9, data.monsters[m].level, Some(m)),
+                Err(0) => return Err((SORRY, format!("{}{}{}", data.t(0xf8d3_b5cc), name.trim(), data.t(0x81be_ab38)))),
+                Err(_) => return Err((SORRY, data.t(0x8882_45d2).into())),
+                Ok(m) if data.monsters[m].level > 12 => return Err((SORRY, data.t(0x243e_9ebd).into())),
+                Ok(m) => (data.monsters[m].level, m),
             },
             _ => match unique(data.items.iter().enumerate().map(|(i, it)| (i, it.name.as_str())).collect()) {
-                Err(0) => return (SORRY, format!("{}{}'.", data.t(0x789e_199d), name.trim())),
-                Err(_) => return (SORRY, data.t(0x15aa_b008).into()),
-                Ok(it) if data.items[it].level > 12 => return (SORRY, data.t(0x17ed_f9ac).into()),
-                Ok(it) => (0x3bd0_9e0e, data.items[it].level, Some(it)),
+                Err(0) => return Err((SORRY, format!("{}{}'.", data.t(0x789e_199d), name.trim()))),
+                Err(_) => return Err((SORRY, data.t(0x15aa_b008).into())),
+                Ok(it) if data.items[it].level > 12 => return Err((SORRY, data.t(0x17ed_f9ac).into())),
+                Ok(it) => (data.items[it].level, it),
             },
         };
-        let what = what.unwrap();
+        let l = f64::from(level.max(1));
+        let cost = if button == 0 { fee(l) } else { (fee(l) + self.party[0].rnd() * fee(l) / 4.0) / 2.0 }.round_ties_even() as u64;
+        Ok((what, cost, match button {
+            0 => format!("{}{}{}{}.\n{}", data.t(0x3883_bae6), commas(cost), data.t(0x3403_d0e6), self.party[what].name, data.t(0x25f9_fffa)),
+            2 => format!("{}{}{}{}{}\n{}", data.t(0xc58e_3951), data.monsters[what].name, data.t(0x90c4_c6c7), commas(cost), data.t(0x8f52_3606), data.t(0x12bc_468a)),
+            _ => format!("{}{}{}{}{}\n{}", data.t(0xcfd2_fbc3), data.items[what].name, data.t(0x90c4_c6c7), commas(cost), data.t(0x8f52_3606), data.t(0x12bc_468a)),
+        }))
+    }
+
+    /// The Seer's search once its fee is accepted (`seer_offer`'s `what` and `cost`): a
+    /// message box's title id and text.
+    pub fn seer(&mut self, data: &GameData, button: u16, what: usize, cost: u64) -> (u32, String) {
+        let (title, level) = match button {
+            0 => (0xde72_1ed6, match self.party[what].life { Life::Dead(p) => p, _ => self.party[what].pos }.floor.max(1) as i16),
+            2 => (0xeabe_3cb9, data.monsters[what].level),
+            _ => (0x3bd0_9e0e, data.items[what].level),
+        };
         let l = f64::from(level.max(1));
         let lead = &mut self.party[0];
-        let cost = if button == 0 { fee(l) } else { (fee(l) + lead.rnd() * fee(l) / 4.0) / 2.0 }.round_ties_even() as u64;
         if lead.gold + lead.bank < cost {
-            return (title, data.t(0x22bd_be43).into());
+            return (if button == 0 { 0xf803_76b8 } else { title }, data.t(0x22bd_be43).into());
         }
         lead.pay(cost);
         let need = i32::from(level) * if button == 0 { 3 } else { 5 };
@@ -1842,18 +1922,23 @@ impl Game {
         store::identify_price(data, &h, s)
     }
 
-    /// Realigning a pack item to alignment `to` (1-3) costs 0.72 P, twice that across
-    /// two steps; never a worn one (cmdRealign_Click).
-    pub fn realign(&mut self, data: &GameData, i: usize, slot: usize, to: u8) -> Result<String, (u32, String)> {
-        const TITLE: u32 = 0x4c34_6180;
-        let c = &mut self.party[i];
-        let h = &c.items[slot];
+    /// What realigning a pack item to alignment `to` (1-3) costs, asked before paying
+    /// ("Cost to realign is N."): 0.72 P, twice that across two steps; never a worn one
+    /// (cmdRealign_Click).
+    pub fn realign_cost(&self, data: &GameData, i: usize, slot: usize, to: u8) -> Result<u64, (u32, String)> {
+        let h = &self.party[i].items[slot];
         if h.equipped {
             return Err((0x9fa0_af51, data.t(0x5dab_1ecb).into()));
         }
-        let cost = (0.72 * f64::from(data.items[h.item].price) * if h.align.abs_diff(to) > 1 { 2.0 } else { 1.0 }).round_ties_even() as u64;
+        Ok((0.72 * f64::from(data.items[h.item].price) * if h.align.abs_diff(to) > 1 { 2.0 } else { 1.0 }).round_ties_even() as u64)
+    }
+
+    /// Realigning, once the player has agreed to the price.
+    pub fn realign(&mut self, data: &GameData, i: usize, slot: usize, to: u8) -> Result<String, (u32, String)> {
+        let cost = self.realign_cost(data, i, slot, to)?;
+        let c = &mut self.party[i];
         if c.gold + c.bank < cost {
-            return Err((TITLE, data.t(0x22bd_be43).into()));
+            return Err((0x9fa0_af51, data.t(0x22bd_be43).into()));
         }
         c.pay(cost);
         c.items[slot].align = to;
@@ -1893,8 +1978,15 @@ impl Game {
             return data.t(0x0997_b513).into();
         }
         let price = self.sell_price(data, i, slot);
-        let h = self.party[i].items.remove(slot);
         self.party[i].gold += price;
+        // Charges past the item's full count stay with the seller (cmdSell_Click).
+        let full = it.w(13);
+        let h = if crate::magic::consumable(data, self.party[i].items[slot].item) && full > 0 && self.party[i].items[slot].charges > full {
+            self.party[i].items[slot].charges -= full;
+            Held { charges: full, ..self.party[i].items[slot].clone() }
+        } else {
+            self.party[i].items.remove(slot)
+        };
         self.store.put(data, &h);
         String::new()
     }
@@ -1918,6 +2010,13 @@ impl Game {
     pub fn uncurse(&mut self, data: &GameData, i: usize, slot: usize) -> Result<String, (u32, String)> {
         let c = &mut self.party[i];
         let item = c.items[slot].item;
+        // Only a cursed item worn (cmdUncurse_Click).
+        if !crate::magic::cursed(data, &c.items[slot], c.alignment) {
+            return Ok(data.t(0xc238_947e).into());
+        }
+        if !c.items[slot].equipped {
+            return Ok(data.t(0x2f24_7a37).into());
+        }
         let cost = store::uncurse_price(data, item);
         if c.gold + c.bank < cost {
             return Err((0xe52c_729b, data.t(0x22bd_be43).into()));
@@ -2628,9 +2727,9 @@ mod tests {
         }
         assert!(h.fight.as_ref().unwrap().foes.iter().any(|f| f.hp < 1000));
         g.party[0].companions[0].id = 0;
-        let known = g.companion_sell_price(&d, 0);
+        let known = g.companion_sell_price(&d, 0, 0);
         g.party[0].companions[0].id = 2;
-        assert_eq!(g.companion_sell_price(&d, 0), (known as f64 / 3.0).round() as u64);
+        assert_eq!(g.companion_sell_price(&d, 0, 0), (known as f64 / 3.0).round() as u64);
     }
 
     /// mdrcharTeleport: offsets from the facing, wrapping; rock entombs (only Resurrect
@@ -2669,11 +2768,14 @@ mod tests {
     fn seer_as_the_original() {
         let d = data();
         let mut g = Game::new(hero(&d, "Asker", 0, 1, 1, 5));
-        assert_eq!(g.seer(&d, 2, "Giant").1, d.t(0x8882_45d2), "more than one Giant");
+        assert_eq!(g.seer_offer(&d, 2, "Giant").unwrap_err().1, d.t(0x8882_45d2), "more than one Giant");
         g.party[0].gold = 10_000_000;
-        let (title, _) = g.seer(&d, 3, "Iron Sword");
-        assert_eq!(title, 0x3bd0_9e0e);
-        assert!(g.party[0].gold < 10_000_000);
+        // It asks first ("A small fee of N ... Do you accept?"), then charges.
+        let (what, cost, q) = g.seer_offer(&d, 3, "Iron Sword").unwrap();
+        assert_eq!(g.party[0].gold, 10_000_000);
+        assert!(q.contains(&commas(cost)) && q.ends_with(d.t(0x12bc_468a)), "{q}");
+        let (title, _) = g.seer(&d, 3, what, cost);
+        assert_eq!((title, g.party[0].gold), (0x3bd0_9e0e, 10_000_000 - cost));
     }
 
     /// Water takes F hits a tick from each member not levitating; a pit up to
@@ -2699,6 +2801,61 @@ mod tests {
                 assert!((1..=max).contains(&(10_000 - g.party[0].hp)), "{}", 10_000 - g.party[0].hp);
             }
         }
+    }
+
+    /// The city's services as the original's: Grab Body, Confinement for the current
+    /// character, charges past full kept on a sale, Uncurse's refusal, level titles, a
+    /// killed quest kept as done, and a new level's Perception.
+    #[test]
+    fn city_as_the_original() {
+        let d = data();
+        let mut g = Game::new(hero(&d, "Grabber", 0, 1, 0, 5));
+        let body = |name: &str, life| {
+            let mut c = hero(&d, name, 0, 1, 0, 1);
+            (c.hp, c.life) = (0, life);
+            c
+        };
+        assert!(g.grab_body(&d, 0, body("Walker", Life::Alive)).is_err());
+        assert!(g.grab_body(&d, 0, body("Below", Life::Dead(Pos { floor: 1, ..Pos::default() }))).is_err());
+        g.grab_body(&d, 0, body("First", Life::InMorgue)).unwrap();
+        g.grab_body(&d, 0, body("Second", Life::InMorgue)).unwrap();
+        assert_eq!(g.party[0].carrying.as_ref().map(|b| b.name.as_str()), Some("Second"));
+        assert_eq!(g.dropped.pop().map(|b| (b.name, b.life)), Some(("First".to_string(), Life::InMorgue)), "back to the morgue");
+        // Confinement serves the current character, not the leader.
+        g.party.push(hero(&d, "Keeper", 0, 1, 0, 5));
+        g.stock(&d);
+        let kobold = d.monsters.iter().position(|m| m.name == "Kobold").unwrap();
+        g.store.companions[kobold] = [1, 1, 1];
+        g.buy_companion(&d, 1, kobold, 0).unwrap();
+        assert_eq!((g.party[0].companions.len(), g.party[1].companions.len()), (0, 1));
+        g.party[1].companions[0].bind = -10;
+        assert_eq!(g.rebind_offer(&d, 1, 0), Err(d.t(0xc900_fafb).to_string()), "joined free of will");
+        g.sell_companion(&d, 1, 0);
+        assert!(g.party[1].companions.is_empty());
+        // Charges past full stay with the seller (cmdSell_Click).
+        let potion = d.items.iter().position(|i| i.name == "Potion of Might").unwrap();
+        let full = d.items[potion].w(13);
+        assert!(full > 0);
+        g.party[0].items.push(Held { charges: full + 2, ..magic::new_held(&d, potion, true) });
+        let n = g.party[0].items.len();
+        g.sell(&d, 0, n - 1);
+        assert_eq!((g.party[0].items.len(), g.party[0].items[n - 1].charges), (n, 2));
+        // Uncurse refuses an item that isn't cursed.
+        assert_eq!(g.uncurse(&d, 0, 1), Ok(d.t(0xc238_947e).to_string()));
+        // fn126E: a Nomad is a Vagrant below 10, a Master Nomad from 220.
+        assert_ne!(crate::hall::title(&d, NOMAD, 9), "?");
+        assert_eq!((crate::hall::title(&d, NOMAD, 9), crate::hall::title(&d, NOMAD, 500)), (d.t(0xc4c0_f25e), d.t(0x26dd_7cd4)));
+        // A quest monster killed stays as done until the next level.
+        let orc = d.monsters.iter().position(|m| m.name == "Orc").unwrap();
+        g.party[0].quest = Some(orc);
+        g.kill(&d, 0, orc);
+        assert_eq!((g.party[0].quest, g.party[0].quest_done), (None, Some(orc)));
+        // Perception at a new level identifies further.
+        let sword = d.items.iter().position(|i| i.name == "Iron Sword").unwrap();
+        g.party[0].items.push(Held { id: 3, ..magic::new_held(&d, sword, false) });
+        let knows = crate::treasure::identifies(&g.party[0], &d, sword);
+        assert_eq!(g.reidentify(&d, 0).len(), usize::from(knows < 3));
+        assert_eq!(g.party[0].items.last().map(|h| h.id), Some(knows));
     }
 
     /// cmdMake_Click's quests (CInt(L / 25) as the level found, forfeit when pinned) and
@@ -2781,8 +2938,16 @@ mod tests {
         assert_eq!(evil.vault.len(), 1);
         evil.unstash(&d, 0).unwrap();
         let each = evil.items[n - 1].charges;
-        evil.combine(&d, n - 2).unwrap();
+        let lines = evil.combine(&d, &[n - 2, n - 1]).unwrap();
         assert_eq!((evil.items.len(), evil.items[n - 2].charges), (n - 1, 2 * each));
+        assert_eq!(lines, [format!("{}{n}{}{}.", d.t(0x758b_a8d6), d.t(0x5946_88b1), n - 1)]);
+        // Only the items listed, and not another class ("is not compatible class.").
+        evil.items.push(magic::new_held(&d, potion, true));
+        evil.items.push(magic::new_held(&d, item("Bronze Sword"), true));
+        let n = evil.items.len();
+        let lines = evil.combine(&d, &[n - 3, n - 1]).unwrap();
+        assert_eq!((evil.items.len(), lines.len()), (n, 1));
+        assert!(evil.combine(&d, &[n - 1, n - 2]).is_err(), "a sword can't take charges");
     }
 
     /// timAilment_Timer's paralysis: strength = power level, the stay roll, gone with no

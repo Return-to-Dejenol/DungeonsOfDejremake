@@ -3,15 +3,134 @@
 
 use ddj_rules::{
     Tuning,
-    game::{CONGRATULATIONS, Life},
-    magic, monsters,
+    game::{CONGRATULATIONS, Character, Game, Life},
+    hall, magic, monsters,
     mdr::{GameData, Words},
 };
 use eframe::egui::{self, Color32, Key};
 
 use crate::{App, Deed, Dialog, Screen, stats::commas, win::{Desk, Drag, View}};
 
-const SEL_BACK: Color32 = Color32::from_rgb(0, 0, 128);
+/// The picked row's colour in the stores' lists, QBColor(9) (sub26C8, sub336F).
+const SEL_FORE: Color32 = Color32::from_rgb(0, 0, 255);
+/// fn12D6's words for identification levels 0 to 3.
+const ID_WORDS: [u32; 4] = [0x9951_9c42, 0xfb27_ac32, 0x6beb_260a, 0x6e4d_112f];
+/// The alignment markers (gv077E): none, (g), (n), (e).
+const MARKS: [u32; 4] = [0x6a77_18bd, 0x7e99_ca7b, 0x82af_9716, 0x8a9e_5a8d];
+
+/// A number typed in a box, as VB's Val reads its start: a 1-based slot, made 0-based.
+fn typed_slot(s: &str) -> Option<usize> {
+    s.trim_start().chars().take_while(char::is_ascii_digit).collect::<String>().parse::<usize>().ok()?.checked_sub(1)
+}
+
+fn focused(desk: &Desk, f: &str, k: &str) -> bool {
+    desk.focus.as_deref() == Some(format!("{f}.{k}").as_str())
+}
+
+/// Puts slot `s` in one of the stores' number boxes (txtID, txtUncurse, txtBind) with
+/// its caption, as the original's KeyPress(13) does; None empties the box's hold.
+fn hold(desk: &mut Desk, f: &str, k: &str, s: Option<usize>, caption: String) {
+    let h = desk.state(f, &format!("{k}.held"));
+    (h.sel, h.text) = (s, caption.clone());
+    if s.is_some() {
+        desk.state(f, k).text = caption;
+    }
+}
+
+/// What a number box holds: its slot while its text is still the caption put there
+/// (typing over it lets go); the caption follows the thing as services change it.
+fn held(desk: &mut Desk, f: &str, k: &str, caption: impl Fn(usize) -> Option<String>) -> Option<usize> {
+    let key = format!("{k}.held");
+    let (s, was) = {
+        let h = desk.state(f, &key);
+        (h.sel?, h.text.clone())
+    };
+    match caption(s).filter(|_| desk.state(f, k).text == was) {
+        Some(c) => {
+            hold(desk, f, k, Some(s), c);
+            Some(s)
+        }
+        None => {
+            desk.state(f, &key).sel = None;
+            None
+        }
+    }
+}
+
+/// "Search for What?" on Enter (txtSearch_KeyPress): the list scrolls to the one name
+/// starting with the text (an exact name wins) and the box empties; else the box shows
+/// "Not Found!" or "ambiguous!" (`sorry`) for half a second.
+fn search(desk: &mut Desk, ctx: &egui::Context, d: &GameData, f: &str, sb: &str, names: &[&str], rows: usize, sorry: [u32; 2]) {
+    let typed = desk.state(f, "txtSearch").text.clone();
+    let key = typed.to_uppercase();
+    let hits: Vec<usize> = (0..names.len()).filter(|&i| names[i].to_uppercase().starts_with(&key)).collect();
+    match hits.iter().copied().find(|&i| names[i].to_uppercase() == key).or((hits.len() == 1).then(|| hits[0])) {
+        Some(i) => {
+            desk.state(f, sb).top = i.min(names.len().saturating_sub(rows));
+            desk.state(f, "txtSearch").text.clear();
+        }
+        None => {
+            desk.state(f, "txtSearch").text = d.t(sorry[usize::from(!hits.is_empty())]).into();
+            let fl = desk.state(f, "txtSearch.flash");
+            fl.text = typed;
+            fl.top = ((ctx.input(|i| i.time) + 0.5) * 1000.0) as usize;
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+}
+
+/// The search box gets its text back after the half second.
+fn unflash(desk: &mut Desk, ctx: &egui::Context, f: &str) {
+    let now = (ctx.input(|i| i.time) * 1000.0) as usize;
+    let fl = desk.state(f, "txtSearch.flash");
+    if fl.top > 0 && now >= fl.top {
+        fl.top = 0;
+        let typed = std::mem::take(&mut fl.text);
+        desk.state(f, "txtSearch").text = typed;
+    }
+}
+
+/// A pack slot dropped or typed on one of the store's boxes (txtUncurse, txtID and
+/// txtCombine_KeyPress): any slot past Hands; Combine adds it to its list. The Messages
+/// line, if any.
+fn store_box(desk: &mut Desk, d: &GameData, c: &Character, k: &str, s: Option<usize>) -> Option<String> {
+    const F: &str = "frmCityStore";
+    let s = s.filter(|&s| s > 0 && s < c.items.len());
+    match (k, s) {
+        ("txtCombine", Some(s)) => {
+            let l = &mut desk.state(F, "lblCombine").text;
+            *l = if l.is_empty() { (s + 1).to_string() } else { format!("{l},{}", s + 1) };
+            desk.state(F, k).text.clear();
+        }
+        ("txtCombine", None) => {}
+        ("txtID", Some(s)) if (500..512).contains(&d.items[c.items[s].item].w(10)) => {
+            hold(desk, F, k, None, String::new());
+            desk.state(F, k).text.clear();
+            return Some(d.t(0xdb51_2bd8).into());
+        }
+        (_, s) => hold(desk, F, k, s, s.map_or(String::new(), |s| format!("{}. {}", s + 1, magic::item_name(d, &c.items[s])))),
+    }
+    None
+}
+
+/// A companion number dropped or typed on Confinement's Bind or ID box (txtBind and
+/// txtID_KeyPress): the refusal's message box, if any.
+fn comp_box(desk: &mut Desk, d: &GameData, g: &Game, sel: usize, k: &str, n: Option<usize>) -> Option<(String, String)> {
+    const F: &str = "frmCityCStore";
+    let comps = &g.party[sel].companions;
+    let n = n.filter(|&n| n < comps.len());
+    let refused = match (k, n) {
+        ("txtBind", Some(n)) => g.rebind_offer(d, sel, n).err().map(|e| (d.t(0x3e5c_ab8c).into(), e)),
+        ("txtID", Some(n)) if comps[n].hp <= 0 => Some((d.t(0x6255_8b51).into(), d.t(0x7920_a2ec).into())),
+        _ => None,
+    };
+    let n = n.filter(|_| refused.is_none());
+    hold(desk, F, k, n, n.map_or(String::new(), |n| d.monsters[comps[n].monster].name.clone()));
+    if k == "txtID" && n.is_none() {
+        desk.state(F, k).text.clear();
+    }
+    refused
+}
 
 /// A service's answer: its Messages line, or a message box queued (title, text).
 fn answer(boxes: &mut Vec<(String, String)>, d: &GameData, r: Result<String, (u32, String)>) -> String {
@@ -43,16 +162,20 @@ impl App {
                     Err(e) => self.say(e),
                 }
             }
-            Some(6) => {
-                self.persist();
-                self.loaded = self.game.as_ref().map(|g| g.party[0].name.clone());
-                self.game = None;
-                self.building = None;
-                self.screen = Screen::Menu;
-            }
+            // "Exit to Main Menu?" (imgPicture_Click).
+            Some(6) => self.dialog = Some(Dialog::Confirm(d.t(0xa361_245f).into(), Deed::Leave)),
             Some(i) => self.building = PLACES[i],
             None => {}
         }
+    }
+
+    /// Back to the main menu from the city, saved.
+    pub(crate) fn leave_city(&mut self) {
+        self.persist();
+        self.loaded = self.game.as_ref().map(|g| g.party[0].name.clone());
+        self.game = None;
+        self.building = None;
+        self.screen = Screen::Menu;
     }
 
     /// The open building's window.
@@ -86,18 +209,30 @@ impl App {
     fn store(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData, _t: &Tuning) -> bool {
         const F: &str = "frmCityStore";
         let sel = self.sel.min(self.game.as_ref().unwrap().party.len() - 1);
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        unflash(desk, ctx, F);
         let g = self.game.as_mut().unwrap();
-        let search = desk.state(F, "txtSearch").text.to_lowercase();
+        // A slot number typed in the Uncurse, ID or Combine box and Enter (their KeyPress).
+        for k in ["txtUncurse", "txtID", "txtCombine"] {
+            if enter && focused(desk, F, k) {
+                let s = typed_slot(&desk.state(F, k).text);
+                g.log.extend(store_box(desk, d, &g.party[sel], k, s));
+            }
+        }
         // Every item in stock, in the file's order, with its count in each alignment
         // (none, good, neutral, evil); one in more than one alignment asks which
         // (elaItem_Click's "Select Alignment").
         g.stock(d);
         let stock: Vec<[u8; 4]> = (0..d.items.len()).map(|i| [0u8, 1, 2, 3].map(|a| g.store.count(i, a))).collect();
         let counts = |i: usize| stock[i];
-        let list: Vec<usize> = (0..d.items.len()).filter(|&i| counts(i).iter().any(|&n| n > 0) && d.items[i].name.to_lowercase().contains(&search)).collect();
+        let list: Vec<usize> = (0..d.items.len()).filter(|&i| counts(i).iter().any(|&n| n > 0)).collect();
+        let rows = 10usize;
+        if enter && focused(desk, F, "txtSearch") {
+            let names: Vec<&str> = list.iter().map(|&i| d.items[i].name.as_str()).collect();
+            search(desk, ctx, d, F, "vsbItems", &names, rows, [0xc13d_eef2, 0xff60_81fd]);
+        }
         let choosing = desk.state(F, "choose").sel.is_some();
         let al = desk.state(F, "align").sel.map(|a| a.min(3) as u8);
-        let rows = 10usize;
         let top = desk.state(F, "vsbItems").top.min(list.len().saturating_sub(rows));
         let picked = desk.state(F, "buy").sel.filter(|&i| list.contains(&i));
         let row0 = desk.rect(F, "elaItem(0)");
@@ -111,20 +246,21 @@ impl App {
             let item = list.get(top + r).copied();
             let (k, ki) = (format!("elaItem({r})"), format!("elaItemInfo({r})"));
             v.scroll(&k, "vsbItems", row0[3] as f32, list.len().saturating_sub(rows)).scroll(&ki, "vsbItems", row0[3] as f32, list.len().saturating_sub(rows));
-            let usable = item.is_some_and(|i| d.items[i].guilds & (1 << g.party[sel].guild) != 0);
+            // Rows the character can't use are disabled (fn110D clears pC012).
+            let usable = item.is_none_or(|i| d.items[i].guilds & (1 << g.party[sel].guild) != 0);
             // " Name [charges]"; the counts "u g n e" (9 at most), or the price of an
             // unaligned store-only item (vsbItems_Change).
             let name = item.map_or(String::new(), |i| match d.items[i].w(13) {
                 c if c > 0 => format!(" {} [{c}]", d.items[i].name),
                 _ => format!(" {}", d.items[i].name),
             });
-            v.text(&k, name).fore(&k, if usable { Color32::BLACK } else { Color32::from_gray(128) });
+            v.text(&k, name).enable(&k, usable).enable(&ki, usable);
             v.text(&ki, item.map_or(String::new(), |i| {
                 let n = counts(i);
                 if d.items[i].level == 0 && n[0] > 0 { commas(u64::from(d.items[i].price)) } else { n.map(|n| n.min(9).to_string()).join(" ") }
             }));
             if item.is_some() && item == picked {
-                v.back(&k, SEL_BACK).fore(&k, Color32::WHITE);
+                v.fore(&k, SEL_FORE).fore(&ki, SEL_FORE);
             }
         }
         if list.is_empty() {
@@ -140,24 +276,40 @@ impl App {
         v.text("elaSelectedItem", picked.map_or(String::new(), |i| format!(" {}", d.items[i].name)));
         if let Some((i, a)) = bought {
             let n = g.store.count(i, a).min(9);
-            v.text("lblCost", format!("{n}{}{}", d.t([0x6a77_18bd, 0x7e99_ca7b, 0x82af_9716, 0x8a9e_5a8d][usize::from(a)]), d.t(0x6048_43a6)));
+            v.text("lblCost", format!("{n}{}{}", d.t(MARKS[usize::from(a)]), d.t(0x6048_43a6)));
             v.text("elaSelectedItemCost", format!(" {}", commas(g.buy_price(d, sel, i, a))));
         }
         v.enable("cmdBuy", bought.is_some() && !choosing).enable("cmdInfo", picked.is_some() && !choosing).enable("cmdExit", !choosing);
-        // The items dropped on the Uncurse and Identify boxes (slots in the member's pack).
-        let unc = desk.state(F, "uncurse").sel.filter(|&s| s < g.party[sel].items.len());
-        let idd = desk.state(F, "id").sel.filter(|&s| s < g.party[sel].items.len());
-        v.text("txtUncurse", unc.map_or(String::new(), |s| magic::item_name(d, &g.party[sel].items[s])));
-        v.text("lblUncurse", unc.map_or(String::new(), |s| ddj_rules::store::uncurse_price(d, g.party[sel].items[s].item).to_string()));
-        v.enable("cmdUncurse", unc.is_some_and(|s| g.party[sel].items[s].equipped && magic::cursed(d, &g.party[sel].items[s], g.party[sel].alignment)));
-        v.text("txtID", idd.map_or(String::new(), |s| magic::item_name(d, &g.party[sel].items[s])));
-        v.text("lblValue", idd.map_or(String::new(), |s| g.sell_price(d, sel, s).to_string()));
-        v.text("lblIDCost", idd.map_or(String::new(), |s| if g.party[sel].items[s].known() { String::new() } else { g.identify_price(d, sel, s).to_string() }));
-        v.text("lblIDLevel", "");
-        v.enable("cmdSell", idd.is_some()).enable("cmdID", idd.is_some_and(|s| !g.party[sel].items[s].known())).enable("cmdIDInfo", idd.is_some());
-        // Combine: an item dropped here gathers the charges of its fellows (sub2621).
-        let comb = desk.state(F, "combine").sel.filter(|&s| s < g.party[sel].items.len());
-        v.text("txtCombine", comb.map_or(String::new(), |s| magic::item_name(d, &g.party[sel].items[s]))).enable("cmdCommand(0)", comb.is_some());
+        // The pack slots held by the Uncurse and ID boxes, shown as "N. name".
+        let items = g.party[sel].items.clone();
+        let caption = |s: usize| items.get(s).filter(|_| s > 0).map(|h| format!("{}. {}", s + 1, magic::item_name(d, h)));
+        let unc = held(desk, F, "txtUncurse", caption);
+        let idd = held(desk, F, "txtID", caption);
+        v.text("lblUncurse", unc.map_or(String::new(), |s| commas(ddj_rules::store::uncurse_price(d, items[s].item))));
+        v.enable("cmdUncurse", unc.is_some());
+        // The ID box (txtID_KeyPress): value, with a charged item's extra charges kept
+        // ("(12->2)"); "? Value" until known, then the alignment and the store's count; the
+        // ID cost and level; Realign to the other alignments of a known item that has them.
+        let known = idd.is_some_and(|s| items[s].known());
+        if let Some(s) = idd {
+            let h = items[s].clone();
+            let full = d.items[h.item].w(13);
+            let extra = if known && magic::consumable(d, h.item) && full > 0 && h.charges > full { format!(" ({}->{})", h.charges, h.charges - full) } else { String::new() };
+            let num = if known { format!("{}{}{}", d.t(MARKS[usize::from(h.align.min(3))]), g.store.count(h.item, h.align).min(9), d.t(0xcfe8_a694)) } else { d.t(0x065e_87f3).into() };
+            v.text("lblValue", format!("{}{extra}", commas(g.sell_price(d, sel, s)))).text("lblValueNum", num);
+            v.text("lblIDCost", if known { String::new() } else { commas(g.identify_price(d, sel, s)) }).text("lblIDLevel", d.t(ID_WORDS[usize::from(h.id.min(3))]));
+            for a in 0..3u8 {
+                v.enable(&format!("cmdRealign({a})"), known && d.items[h.item].long(20) > 1 && h.align != a + 1);
+            }
+        } else {
+            for a in 0..3 {
+                v.enable(&format!("cmdRealign({a})"), false);
+            }
+        }
+        v.enable("cmdSell", idd.is_some()).enable("cmdID", idd.is_some() && !known).enable("cmdIDInfo", idd.is_some());
+        // Combine: the slots dropped or typed so far, "3,5,7" (lblCombine).
+        let combine = desk.state(F, "lblCombine").text.clone();
+        v.text("lblCombine", combine.clone()).enable("cmdCommand(0)", !combine.is_empty());
         let ev = desk.window(ctx, F, v, false);
         if let Some(a) = ev.index("cmdAlign").filter(|_| choosing) {
             desk.state(F, "align").sel = Some(usize::from(a));
@@ -169,14 +321,17 @@ impl App {
             desk.state(F, "align").sel = (have.len() == 1).then(|| have[0]);
             desk.state(F, "choose").sel = (have.len() > 1).then_some(i);
         }
-        if let Some((k, Drag(1, m, slot))) = ev.dropped.clone()
-            && m == sel
-        {
-            match k.as_str() {
-                "txtUncurse" | "lblUncurse" => desk.state(F, "uncurse").sel = Some(slot),
-                "txtID" | "lblValue" | "lblIDCost" | "lblIDLevel" => desk.state(F, "id").sel = Some(slot),
-                "txtCombine" | "lblCombine" => desk.state(F, "combine").sel = Some(slot),
-                _ => {}
+        // Only the character's own items may be dropped on the boxes (their DragDrop).
+        let target = ev.dropped.as_ref().and_then(|(k, _)| match k.as_str() {
+            "txtUncurse" | "lblUncurse" => Some("txtUncurse"),
+            "txtID" | "lblValue" | "lblValueNum" | "lblIDCost" | "lblIDLevel" => Some("txtID"),
+            "txtCombine" | "lblCombine" => Some("txtCombine"),
+            _ => None,
+        });
+        if let Some((k, (_, dr))) = target.zip(ev.dropped.clone()) {
+            match dr {
+                Drag(1, m, slot) if m == sel => g.log.extend(store_box(desk, d, &g.party[sel], k, Some(slot))),
+                _ => g.log.push(d.t(0x73d4_fe5d).into()),
             }
         }
         let mut msg = String::new();
@@ -185,10 +340,14 @@ impl App {
         {
             msg = answer(&mut self.boxes, d, g.buy(d, sel, i, al.unwrap_or(0)));
         }
+        // Realign asks first: "Cost to realign is N. Do you wish to pay?" (cmdRealign_Click).
         if let Some(a) = ev.index("cmdRealign")
             && let Some(s) = idd
         {
-            msg = answer(&mut self.boxes, d, g.realign(d, sel, s, a as u8 + 1));
+            match g.realign_cost(d, sel, s, a as u8 + 1) {
+                Ok(cost) => self.dialog = Some(Dialog::Confirm(format!("{}{}.\n{}", d.t(0x04b4_dd6b), commas(cost), d.t(0x954a_4cca)), Deed::Realign(sel, s, a as u8 + 1))),
+                Err((title, text)) => self.boxes.push((d.t(title).into(), text)),
+            }
         }
         if ev.click("cmdInfo")
             && let Some(i) = picked
@@ -199,37 +358,50 @@ impl App {
             && let Some(s) = unc
         {
             msg = answer(&mut self.boxes, d, g.uncurse(d, sel, s));
-            desk.state(F, "uncurse").sel = None;
+            // Uncursed, the box empties.
+            if msg == d.t(0x4549_b450) {
+                hold(desk, F, "txtUncurse", None, String::new());
+                desk.state(F, "txtUncurse").text.clear();
+            }
         }
         if ev.click("cmdSell")
             && let Some(s) = idd
         {
+            let n = g.party[sel].items.len();
             msg = g.sell(d, sel, s);
-            desk.state(F, "id").sel = None;
-            desk.state(F, "uncurse").sel = None;
+            // Sold, the boxes empty; extra charges kept leave it in the ID box.
+            if g.party[sel].items.len() < n {
+                for k in ["txtID", "txtUncurse"] {
+                    hold(desk, F, k, None, String::new());
+                    desk.state(F, k).text.clear();
+                }
+            }
         }
         if ev.click("cmdID")
             && let Some(s) = idd
         {
             msg = answer(&mut self.boxes, d, g.identify(d, sel, s));
         }
-        if ev.click("cmdCommand(0)")
-            && let Some(s) = comb
-        {
-            match g.party[sel].combine(d, s) {
-                Ok(m) => msg = m,
-                Err(e) => self.boxes.push((String::new(), e)),
+        // Combine (sub2621): the listed items into the first.
+        if ev.click("cmdCommand(0)") {
+            let slots: Vec<usize> = combine.split(',').filter_map(typed_slot).collect();
+            match g.party[sel].combine(d, &slots) {
+                Ok(lines) => g.log.extend(lines),
+                Err(e) => self.boxes.push((d.t(0x9fa0_af51).into(), e)),
             }
-            desk.state(F, "combine").sel = None;
+            desk.state(F, "lblCombine").text.clear();
         }
+        // Item Info beside ID: the item's grid on the Misc tab (cmdIDInfo_Click).
         if ev.click("cmdIDInfo")
-            && let Some(s) = idd
+            && let Some(h) = idd.and_then(|s| g.party[sel].items.get(s))
         {
-            let h = &g.party[sel].items[s];
-            msg = format!("{} would sell for {} gold.", magic::item_name(d, h), g.sell_price(d, sel, s));
+            App::show_info(&mut self.info, desk, h.item, h.align, h.id);
         }
         let done = ev.click("cmdExit") || ev.closed;
-        if ev.clicked.is_some() {
+        if ev.clicked.is_some() || ev.dropped.is_some() || enter {
+            if done {
+                desk.st.retain(|k, _| !k.starts_with("frmCityStore."));
+            }
             self.say(msg);
             self.persist();
         }
@@ -286,9 +458,30 @@ impl App {
         }
         if ev.click("cmdMake") {
             let quest = (g.party[sel].quest, g.party[sel].quest_item);
+            let (spells, guild) = (magic::known(&g.party[sel], d), g.party[sel].guild);
+            let title = hall::title(d, guild, g.party[sel].levels[guild]);
             match g.party[sel].make_level(d, t) {
                 Ok(lines) => {
                     g.sound(53, None);
+                    // A new title goes in Messages and the guild log (cmdMake_Click).
+                    let c = &g.party[sel];
+                    let (level, now) = (c.levels[guild], hall::title(d, guild, c.levels[guild]));
+                    if now != title {
+                        let who = if g.party.len() == 1 { d.t(0x134d_0ab5).to_string() } else { format!("\"{}\"{}", c.name, d.t(0x07d0_2c18)) };
+                        let told = format!("{}{}{who}{}\"{now}\"{}{level}.", d.guilds[guild].name.to_uppercase(), d.t(0x1099_a742), d.t(0x6d06_d787), d.t(0xfe4c_97eb));
+                        let line = format!("\"{}\"{}\"{now}\"{}{level}.", c.name, d.t(0x281f_4722), d.t(0xfe4c_97eb));
+                        g.log.push(told);
+                        g.hall.note(guild, line);
+                    }
+                    // The spells the level brought, by class.
+                    let new: Vec<usize> = magic::known(&g.party[sel], d).into_iter().filter(|s| !spells.contains(s)).collect();
+                    if !new.is_empty() {
+                        g.log.push(d.t(0x5a10_3f0b).into());
+                    }
+                    for s in new {
+                        let class = ddj_rules::library::CLASSES.get(d.spells[s].class as usize).map_or("", |&id| d.t(id));
+                        g.log.push(format!("{}{class}{}\"{}\"", d.t(0xa734_d4c9), d.t(0x23f3_9e61), d.spells[s].name));
+                    }
                     // A new quest goes in the guild log (cmdMake_Click).
                     let c = &g.party[sel];
                     let set = match (c.quest, c.quest_item) {
@@ -305,6 +498,9 @@ impl App {
                     self.boxes.push((d.t(0xe241_4a85).into(), level));
                     g.log.extend(lines);
                     self.boxes.extend(g.guildmaster(d, sel).into_iter().map(|(title, s)| (d.t(title).into(), s)));
+                    // The pack, looked at again with the new level's Perception.
+                    let seen = g.reidentify(d, sel);
+                    g.log.extend(seen);
                 }
                 // Pinned with a quest open: the original offers a forfeit.
                 Err((_, s)) if g.party[sel].may_forfeit(d, t) => self.dialog = Some(Dialog::Confirm(s, Deed::Forfeit(sel))),
@@ -313,12 +509,9 @@ impl App {
         }
         let c = &mut g.party[sel];
         if ev.click("cmdJoin") && c.levels[visit] > 0 {
+            // Only a first join goes in the guild log (cmdJoin_Click).
             match c.join(d, visit) {
-                Ok(s) => {
-                    msg = s;
-                    let line = format!("\"{}\"{}", c.name, d.t(0x88f9_b2cb));
-                    g.hall.note(visit, line);
-                }
+                Ok(s) => msg = s,
                 Err(e) => self.boxes.push((d.t(0x8b3c_5ec6).into(), e)),
             }
         } else if ev.click("cmdJoin") {
@@ -336,11 +529,15 @@ impl App {
             let have = d.t(0x10e9_c688);
             let mut s = format!("{}{}{}\n{have}{}{}\n", d.t(0x193a_3c60), commas(need), d.t(0x0265_25a6), commas(c.xp[c.guild]), d.t(0xcd50_d9ab));
             s += &format!("{}{}{}\n{have}{}{}\n", d.t(0xd55d_cc25), commas(gold), d.t(0x1aa5_7089), commas(c.gold + c.bank), d.t(0x1aa5_7089));
-            if let Some(m) = c.quest {
+            // A quest killed stays listed, completed, until the next level.
+            if let Some(m) = c.quest.or(c.quest_done) {
                 s += &format!("\n{}\n{}{}.\n", d.t(0x0e54_b26c), d.t(0x6cc2_654d), d.monsters[m].name);
+                if c.quest.is_none() {
+                    s += d.t(0xb1b1_be03);
+                }
             }
             if let Some(it) = c.quest_item {
-                s += &format!("\n{}\n{}{}.\n", d.t(0x0e54_b26c), d.t(0x4bc8_33ad), d.items[it].name);
+                s += &format!("\n{}\n{}{}{}\n", d.t(0x0e54_b26c), d.t(0x4bc8_33ad), d.items[it].name, d.t(0x240c_8027));
             }
             self.boxes.push((d.t(0xc0e1_04e4).into(), s));
         }
@@ -367,7 +564,12 @@ impl App {
         let kept: Vec<String> = c.vault.iter().map(|h| magic::item_name(d, h)).collect();
         // A click picks one for Info (lstItems_Click); dragged to the pack, it comes back.
         let picked = desk.state(F, "lstItems").sel.filter(|&k| k < c.vault.len());
-        v.text("lblStatus", format!("You have {} gold on hand and {} in the bank.", c.gold, c.bank)).items("lstItems", kept).enable("cmdInfo", picked.is_some());
+        // The balance and the free item slots (sub2884); the party buttons need a party.
+        v.text("lblStatus", format!("{}{}{}{}{}", d.t(0x9cda_d22e), commas(c.bank), d.t(0xaf43_70b0), 40usize.saturating_sub(c.vault.len()), d.t(0xc867_746f)));
+        v.items("lstItems", kept).enable("cmdInfo", picked.is_some());
+        for b in 2..5 {
+            v.enable(&format!("cmdCommand({b})"), g.party.len() > 1);
+        }
         if let Some(k) = picked {
             v.drag("lstItems", Drag(6, sel, k));
         }
@@ -423,27 +625,39 @@ impl App {
 
     /// The Morgue: raise a member brought back, or hire rescuers for one lost below.
     fn morgue(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData) -> bool {
+        let sel = self.sel.min(self.game.as_ref().unwrap().party.len() - 1);
         let g = self.game.as_mut().unwrap();
         let in_morgue = (0..g.party.len()).find(|&i| g.party[i].life == Life::InMorgue);
         let lost = (0..g.party.len()).find(|&i| matches!(g.party[i].life, Life::Dead(_)));
         let mut v = View::default();
-        // "Raise <companion> for <fee>" for the first dead companion (sub2BDB).
-        let comp = g.companion_raise_cost(d, 0);
+        // "Raise <companion> for <fee>" for the current character's first dead companion,
+        // the button hidden otherwise (sub2BDB).
+        let comp = g.companion_raise_cost(d, sel);
         if let Some((k, cost)) = comp {
-            v.text("cmdCommand(2)", format!("{}{}{}{}", d.t(0x4c84_5f59), d.monsters[g.party[0].companions[k].monster].name, d.t(0x6bc1_25fe), commas(cost)));
+            v.text("cmdCommand(2)", format!("{}{}{}{}", d.t(0x4c84_5f59), d.monsters[g.party[sel].companions[k].monster].name, d.t(0x6bc1_25fe), commas(cost)));
         }
-        // The original's dungeon button for the dead, "Wait for Rescue", in place of Pickup.
-        v.text("cmdCommand(1)", d.t(0xfc5d_f418));
-        v.enable("cmdCommand(0)", in_morgue.is_some()).enable("cmdCommand(1)", lost.is_some()).enable("cmdCommand(2)", comp.is_some()).enable("cmdCommand(3)", lost.is_some());
+        // Grab Body; for a current character lying dead below, its own "Wait for Rescue"
+        // (the dungeon's button for the dead).
+        let waiting = matches!(g.party[sel].life, Life::Dead(_));
+        if waiting {
+            v.text("cmdCommand(1)", d.t(0xfc5d_f418));
+        }
+        v.show("cmdCommand(2)", comp.is_some()).enable("cmdCommand(2)", comp.is_some());
+        v.enable("cmdCommand(0)", in_morgue.is_some()).enable("cmdCommand(1)", waiting || g.party[sel].alive()).enable("cmdCommand(3)", lost.is_some());
         let ev = desk.window(ctx, "frmCityMorgue", v, false);
-        if ev.click("cmdCommand(1)")
-            && let Some(i) = lost
-            && let Some(s) = g.wait_for_rescue(d, i)
-        {
-            self.boxes.push((d.t(0xfa49_19a4).into(), s));
+        if ev.click("cmdCommand(1)") && waiting {
+            if let Some(s) = g.wait_for_rescue(d, sel) {
+                self.boxes.push((d.t(0xfa49_19a4).into(), s));
+            }
+        } else if ev.click("cmdCommand(1)") {
+            // Pickup Character: the bodies in the morgue nobody here carries.
+            let here = |n: &String| g.party.iter().any(|m| &m.name == n || m.carrying.as_ref().is_some_and(|b| &b.name == n));
+            let bodies = ddj_rules::game::saved(&crate::saves()).into_iter().filter(|n| !here(n) && crate::load(n).is_ok_and(|c| c.life == Life::InMorgue)).collect();
+            desk.st.retain(|k, _| !k.starts_with("frmInteract."));
+            self.dialog = Some(Dialog::MorgueGrab(bodies));
         }
         if ev.click("cmdCommand(2)") && comp.is_some() {
-            match g.raise_companion(d, 0) {
+            match g.raise_companion(d, sel) {
                 Ok(s) => g.log.push(s),
                 Err(e) => self.boxes.push((d.t(0xa003_c859).into(), e)),
             }
@@ -485,6 +699,28 @@ impl App {
         ev.click("cmdOK") || ev.click("cmdCancel") || ev.closed
     }
 
+    /// Grab Body's "Pickup Character" (fn16A0, PICKUP): the current character carries
+    /// the body picked out of the morgue.
+    pub(crate) fn morgue_grab(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData, names: &[String]) -> bool {
+        let mut v = View::default();
+        v.caption = Some(d.t(0xa4d5_c426).into());
+        let none = vec![d.t(0xdf4c_c09c).to_string()];
+        v.text("lblQuestion", d.t(0x2113_adde)).show("txtQuestion", false).show("cmbCharacter", true).items("cmbCharacter", if names.is_empty() { none } else { names.to_vec() });
+        v.enable("cmdOK", !names.is_empty());
+        let ev = desk.window(ctx, "frmInteract", v, true);
+        if ev.click("cmdOK")
+            && let Some(n) = desk.state("frmInteract", "cmbCharacter").sel.and_then(|i| names.get(i))
+            && let Some(g) = self.game.as_mut()
+        {
+            let sel = self.sel.min(g.party.len() - 1);
+            let msg = crate::load(n).map_err(|e| e.to_string()).and_then(|c| g.grab_body(d, sel, c)).err().unwrap_or_default();
+            desk.state("frmInteract", "cmbCharacter").sel = None;
+            self.say(msg);
+            self.persist();
+        }
+        ev.click("cmdOK") || ev.click("cmdCancel") || ev.closed
+    }
+
     /// The rescue's "Last known coords?", typed "15,5,3" as the original asked, then its
     /// cost for that level.
     pub(crate) fn morgue_where(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData, i: usize) -> bool {
@@ -517,14 +753,28 @@ impl App {
     /// & Spells on the Bind box to rebind it, or on the Sell box to sell it.
     fn confinement(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData) -> bool {
         const F: &str = "frmCityCStore";
+        let sel = self.sel.min(self.game.as_ref().unwrap().party.len() - 1);
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        unflash(desk, ctx, F);
         let g = self.game.as_mut().unwrap();
-        let search = desk.state(F, "txtSearch").text.to_lowercase();
+        // A companion number typed in the Bind or ID box and Enter (their KeyPress); every
+        // service acts on the current character's companions.
+        for k in ["txtBind", "txtID"] {
+            if enter && focused(desk, F, k) {
+                let n = typed_slot(&desk.state(F, k).text);
+                self.boxes.extend(comp_box(desk, d, g, sel, k, n));
+            }
+        }
         // Each creature in stock with its count per alignment (good, neutral, evil); one in
         // more than one alignment asks which (FRMCITYC's "Select Alignment").
-        let list: Vec<(usize, [u8; 3])> = (0..d.monsters.len()).filter_map(|m| g.store.companions.get(m).filter(|n| n.iter().any(|&x| x > 0)).map(|&n| (m, n))).filter(|(m, _)| d.monsters[*m].name.to_lowercase().contains(&search)).collect();
+        let list: Vec<(usize, [u8; 3])> = (0..d.monsters.len()).filter_map(|m| g.store.companions.get(m).filter(|n| n.iter().any(|&x| x > 0)).map(|&n| (m, n))).collect();
+        let rows = 9usize;
+        if enter && focused(desk, F, "txtSearch") {
+            let names: Vec<&str> = list.iter().map(|&(m, _)| d.monsters[m].name.as_str()).collect();
+            search(desk, ctx, d, F, "vsbComps", &names, rows, [0x2d54_44ff, 0x27b5_3cfd]);
+        }
         let choosing = desk.state(F, "choose").sel.is_some();
         let al = desk.state(F, "align").sel.map(|a| a.min(2));
-        let rows = 9usize;
         let top = desk.state(F, "vsbComps").top.min(list.len().saturating_sub(rows));
         let picked = desk.state(F, "buy").sel.and_then(|m| list.iter().find(|x| x.0 == m).copied());
         let (row0, info0) = (desk.rect(F, "elaComp(0)"), desk.rect(F, "elaCompInfo(0)"));
@@ -535,14 +785,18 @@ impl App {
                 v.clone_rect("elaCompInfo(0)", r as u16, [info0[0], info0[1] + info0[3] * r as i32, info0[2], info0[3]]);
             }
             let it = list.get(top + r);
-            let k = format!("elaComp({r})");
+            let (k, ki) = (format!("elaComp({r})"), format!("elaCompInfo({r})"));
             v.scroll(&k, "vsbComps", row0[3] as f32, list.len().saturating_sub(rows));
             // A creature of level 0 shows "PRICE", the others "g n e" (9 at most).
             let info = it.map_or(String::new(), |(m, n)| if d.monsters[*m].level == 0 { d.t(0xdb2f_fbca).into() } else { n.map(|x| x.min(9).to_string()).join(" ") });
-            v.text(&k, it.map_or(String::new(), |(m, _)| format!(" {}", d.monsters[*m].name))).text(&format!("elaCompInfo({r})"), info);
+            v.text(&k, it.map_or(String::new(), |(m, _)| format!(" {}", d.monsters[*m].name))).text(&ki, info);
             if it.is_some() && it.map(|x| x.0) == picked.map(|x| x.0) {
-                v.back(&k, SEL_BACK).fore(&k, Color32::WHITE);
+                v.fore(&k, SEL_FORE).fore(&ki, SEL_FORE);
             }
+        }
+        // An empty stock says so (sub3347).
+        if list.is_empty() {
+            v.text("elaComp(0)", d.t(0x1bdf_45a8));
         }
         v.show("elaAlignments", choosing);
         if let Some(m) = desk.state(F, "choose").sel {
@@ -553,19 +807,29 @@ impl App {
         let bought = picked.zip(al);
         v.text("lblSelectedComp", picked.map_or(String::new(), |(m, _)| d.monsters[m].name.clone()));
         if let Some(((m, n), a)) = bought {
-            v.text("lblCost", format!("{}{}{}", n[a].min(9), d.t([0x7e99_ca7b, 0x82af_9716, 0x8a9e_5a8d][a]), d.t(0x6048_43a6)));
+            v.text("lblCost", format!("{}{}{}", n[a].min(9), d.t(MARKS[a + 1]), d.t(0x6048_43a6)));
             v.text("lblSelectedCompCost", commas(monsters::companion_buy_price(d, m, n[a])));
         }
         v.enable("cmdBuy", bought.is_some() && !choosing).enable("cmdInfo", picked.is_some() && !choosing).enable("cmdExit", !choosing);
-        let comps = &g.party[0].companions;
-        let bind = desk.state(F, "bind").sel.filter(|&k| k < comps.len());
-        let sell = desk.state(F, "sell").sel.filter(|&k| k < comps.len());
-        v.text("txtBind", bind.map_or(String::new(), |k| d.monsters[comps[k].monster].name.clone())).enable("cmdBind", bind.is_some()).text("lblBindCost", "");
-        v.text("txtID", sell.map_or(String::new(), |k| d.monsters[comps[k].monster].name.clone())).enable("cmdSell", sell.is_some());
-        // The companion dropped on the ID box: its value, ID cost and level (fn33FA, fn33E9).
-        v.text("lblValue", sell.map_or(String::new(), |k| commas(g.companion_sell_price(d, k))));
-        v.text("lblIDCost", sell.filter(|&k| comps[k].id > 0).map_or(String::new(), |k| commas(g.companion_id_price(d, k))));
-        v.text("lblIDLevel", sell.map_or(String::new(), |k| comps[k].id.to_string())).enable("cmdID", sell.is_some_and(|k| comps[k].id > 0));
+        // The companions held by the Bind and ID boxes, by name.
+        let comps = g.party[sel].companions.clone();
+        let caption = |k: usize| comps.get(k).map(|c| d.monsters[c.monster].name.clone());
+        let bind = held(desk, F, "txtBind", caption);
+        let sell = held(desk, F, "txtID", caption);
+        // Bind's cost shows once one is put there (txtBind_KeyPress).
+        v.enable("cmdBind", bind.is_some()).text("lblBindCost", bind.and_then(|k| g.rebind_offer(d, sel, k).ok()).map_or(String::new(), |(_, p)| commas(p)));
+        // The ID box (txtID_KeyPress): value, ID level and cost, "? Value" until known, then
+        // the alignment and the store's count; Realign to the other alignments once known.
+        if let Some(k) = sell {
+            let (c, a) = (&comps[k], comps[k].alignment(d).clamp(0, 2) as usize);
+            let num = if c.id > 0 { d.t(0x065e_87f3).into() } else { format!("{}{}{}", d.t(MARKS[a + 1]), g.store.companions.get(c.monster).map_or(0, |n| n[a]), d.t(0xcfe8_a694)) };
+            v.text("lblValue", commas(g.companion_sell_price(d, sel, k))).text("lblValueNum", num).text("lblIDLevel", d.t(ID_WORDS[usize::from(c.id.min(3))]));
+            v.text("lblIDCost", if c.id > 0 { commas(g.companion_id_price(d, sel, k)) } else { String::new() });
+        }
+        for a in 0..3 {
+            v.enable(&format!("cmdRealign({a})"), sell.is_some_and(|k| comps[k].id == 0 && comps[k].alignment(d).clamp(0, 2) != a));
+        }
+        v.enable("cmdSell", sell.is_some()).enable("cmdID", sell.is_some_and(|k| comps[k].id > 0));
         let ev = desk.window(ctx, F, v, false);
         if let Some(a) = ev.index("cmdAlign").filter(|_| choosing) {
             desk.state(F, "align").sel = Some(usize::from(a));
@@ -577,18 +841,26 @@ impl App {
             desk.state(F, "align").sel = (have.len() == 1).then(|| have[0]);
             desk.state(F, "choose").sel = (have.len() > 1).then_some(m);
         }
-        if let Some((k, Drag(2, 0, comp))) = ev.dropped.clone() {
-            match k.as_str() {
-                "txtBind" | "lblBindCost" => desk.state(F, "bind").sel = Some(comp),
-                "txtID" | "lblValue" => desk.state(F, "sell").sel = Some(comp),
-                _ => {}
+        // Only the character's own companions may be dropped on the boxes (their DragDrop).
+        let target = ev.dropped.as_ref().and_then(|(k, _)| match k.as_str() {
+            "txtBind" | "lblBindCost" => Some("txtBind"),
+            "txtID" | "lblValue" | "lblValueNum" | "lblIDCost" | "lblIDLevel" => Some("txtID"),
+            _ => None,
+        });
+        if let Some((k, (_, dr))) = target.zip(ev.dropped.clone()) {
+            match dr {
+                Drag(2, m, n) if m == sel => {
+                    desk.state(F, k).text = (n + 1).to_string();
+                    self.boxes.extend(comp_box(desk, d, g, sel, k, Some(n)));
+                }
+                _ => g.log.push(d.t(0xaa53_1b59).into()),
             }
         }
         let mut msg = String::new();
         if ev.click("cmdBuy")
             && let Some((m, _)) = picked
         {
-            msg = answer(&mut self.boxes, d, g.buy_companion(d, m, al.unwrap_or(0)));
+            msg = answer(&mut self.boxes, d, g.buy_companion(d, sel, m, al.unwrap_or(0)));
         }
         if ev.click("cmdInfo")
             && let Some((m, _)) = picked
@@ -599,10 +871,10 @@ impl App {
         if ev.click("cmdBind")
             && let Some(k) = bind
         {
-            match g.rebind_offer(d, k) {
+            match g.rebind_offer(d, sel, k) {
                 Ok((new, price)) => {
                     let q = format!("{}{new}{}{}.\n{}", d.t(0x4095_a138), d.t(0x9ef2_f919), commas(price), d.t(0x954a_4cca));
-                    self.dialog = Some(Dialog::Confirm(q, Deed::Bind(k)));
+                    self.dialog = Some(Dialog::Confirm(q, Deed::Bind(sel, k)));
                 }
                 Err(e) => self.boxes.push((d.t(0x3e5c_ab8c).into(), e)),
             }
@@ -610,24 +882,32 @@ impl App {
         if ev.click("cmdID")
             && let Some(k) = sell
         {
-            msg = answer(&mut self.boxes, d, g.identify_companion(d, k));
+            msg = answer(&mut self.boxes, d, g.identify_companion(d, sel, k));
         }
+        // Realign asks first (cmdRealign_Click).
         if let Some(a) = ev.index("cmdRealign")
             && let Some(k) = sell
         {
-            msg = answer(&mut self.boxes, d, g.realign_companion(d, k, a as i16));
+            let cost = g.companion_realign_cost(d, sel, k, a as i16);
+            self.dialog = Some(Dialog::Confirm(format!("{}{}.\n{}", d.t(0x04b4_dd6b), commas(cost), d.t(0x954a_4cca)), Deed::RealignComp(sel, k, a as i16)));
         }
         if ev.click("cmdSell")
             && let Some(k) = sell
         {
-            msg = g.sell_companion(d, k);
-            desk.state(F, "sell").sel = None;
-            desk.state(F, "bind").sel = None;
+            msg = g.sell_companion(d, sel, k);
+            for b in ["txtID", "txtBind"] {
+                hold(desk, F, b, None, String::new());
+                desk.state(F, b).text.clear();
+            }
         }
-        if ev.clicked.is_some() {
+        let done = ev.click("cmdExit") || ev.closed;
+        if ev.clicked.is_some() || ev.dropped.is_some() || enter {
+            if done {
+                desk.st.retain(|k, _| !k.starts_with("frmCityCStore."));
+            }
             self.say(msg);
             self.persist();
         }
-        ev.click("cmdExit") || ev.closed
+        done
     }
 }

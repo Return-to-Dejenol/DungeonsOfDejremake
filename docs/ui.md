@@ -143,10 +143,10 @@ Taken while building; reviewed at play-test.
   features keep theirs. Also the original's: trap and ability names, full stat names,
   monster plurals (fn0E23), "Character 2 of 3", the Hall of Records' words and its
   holders, the creation and delete boxes, the main window's lines.
-- **Not matched yet**, where the remake's rules differ: the Seer's per-target fees and
-  its asking first, raising when the dead character is run, Exit
-  from anywhere, level titles in lblGuildInfo, the character list's level, guild and
-  status, item alignment markers, and the bank's item slots.
+- **Not matched yet**, where the remake's rules differ: the Seer's per-target fees,
+  raising when the dead character is run, Exit from anywhere, level titles in
+  lblGuildInfo (the titles exist: `hall::title`), the character list's level, guild and
+  status, and item alignment markers.
 
 ## Ported from the stubs (2026-11-15, owner: everything but carrying)
 
@@ -190,8 +190,7 @@ Taken while building; reviewed at play-test.
   original records them (sighted groups not disguised, deaths, loot and its monster,
   store identifies, uncurses and restocks), started with the original's ten monsters and
   cheap items; the original's pages, the portrait (Asmodeus's face), search, and the
-  entry count. Not hooked yet: re-identifying an item given, taken from the bank or
-  known better at a new level.
+  entry count. Not hooked yet: re-identifying an item given or taken from the bank.
 
 - **Sounds** (2026-11-16, owner: as native): the original's effects by number at its own
   calls (sub09DE's table, gv20CA): swings by weapon, hits, criticals and backstabs, the
@@ -218,6 +217,53 @@ Taken while building; reviewed at play-test.
   chosen class's known spells with the first three letters of the guild cast from, the
   spell level needed and the SP ("***" above 999), bold when castable now, and "No
   Spells Yet" for an empty class.
+
+- **The city as the original** (2026-12-09, FEATURES-AUDIT Y1-Y21):
+  - City: Exit asks "Exit to Main Menu?" (EXIT) first.
+  - Store: the Uncurse, ID and Combine boxes take a typed slot number and Enter as well
+    as a drop (an item shows as "N. name"; typing over it lets go); a drop of anything
+    else says "You may only drag and drop items on your character to the store.", a
+    guild item on ID "Cannot sell Guild-Issued Items!". The ID box shows the value (with
+    "(12->2)" when a charged item holds more than full: Sell keeps it with the extra
+    charges), "? Value" until known and then e.g. "(g)3 Value", and the ID level in words
+    ("Mostly identified"). I&nfo beside ID opens Item Info. Realign is live only for the
+    other alignments of a known item that has more than one, and asks "Cost to realign is
+    N. Do you wish to pay?" (REALIGN ITEM). Uncurse stays live and answers "Item is not
+    cursed!" or "Item isn't equipped!". Combine lists the slots given ("3,5,7") and merges
+    them into the first, one "STORE: Item #x combined to Item #y." (or why not) each.
+    Search acts on Enter: the list scrolls to the one match and the box empties, else
+    "Item Not Found!" or "Item is ambiguous!" shows in it for half a second.
+  - Confinement: every service acts on the current character's companions (drops from
+    that character). The Bind and ID boxes take typed numbers too; Bind shows its cost or
+    refuses at once ("joined you free of will", "already bound to or beyond our
+    abilities!"); a dead companion on ID gets "We don't have any interest in dead
+    companions!"; the ID box's words and Realign as the store's; "NO COMPANIONS!" when
+    empty; Search as the store's ("Companion Not Found!", "Name is ambiguous!").
+  - Both stores' picked row is blue text (QBColor 9); rows the character can't use are
+    greyed and can't be picked (fn110D clears the row's pC012, read as Enabled).
+  - Bank: "You have N gold and N free Bank slots available."; the party buttons are grey
+    for a party of one.
+  - Morgue: Raise Companion appears for the current character's first dead companion.
+    Grab Body is back (frmCityMorgue's Pickup Character): the current character carries a
+    body from the morgue, putting the one it carried back there, to take it to someone
+    who can cast Resurrect.
+  - Seer: names its fee and asks first ("A small fee of N ... Do you accept?", Locate
+    Monster/Item; "I will need N to attempt to locate X. Is this acceptable?", Try to
+    Locate), then charges and searches; a character's reading is titled Seer.
+  - Guilds: Re-Acquaint no longer writes "joined our guild" (only a first join does).
+    Make Level tells a new title ("NOMAD'S GUILD: You were appointed the title of
+    "Drifter" for reaching Level 10.", and the guild log), "Your spell knowledge has
+    increased!" with each spell learned, and re-identifies the pack ("With your increased
+    Perception, you have identified Item #N as: ...", recorded in the Library). Exp. Info
+    keeps a killed quest with "Your quest has been completed." until the next level, and
+    an item quest reads "... and present it when making level."
+  - Taken while building (2026-12-09): the morgue's Grab Body button reads "Wait for
+    Rescue" for a current character lying dead below (the original's button on a dead
+    character's dungeon window, which the remake can't show after the party falls).
+    Grab Body lists only the bodies in the morgue that nobody in the party is or carries
+    (the original listed everyone in the city and refused the living). The "(g)3 Value"
+    count stops at 9 as the list's does (the remake's store-only stock is endless).
+    Raising when a dead character is run (mdrcharIsDead) belongs to Run and is left to it.
 
 ## Not done yet
 
