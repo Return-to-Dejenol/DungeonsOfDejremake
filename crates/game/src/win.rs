@@ -193,6 +193,8 @@ pub struct St {
     pub drag: Vec2,
     pub fling: f32,
     pub scrolling: bool,
+    /// A typed combo's "Not Found!" or "ambiguous!", shown until then (input time).
+    flash: Option<(String, f64)>,
 }
 
 /// A bitmap font size from a Windows .FON file.
@@ -346,6 +348,24 @@ pub struct Desk {
     pub carry: Option<(String, Drag, String)>,
     lift: f32,
     ctx: egui::Context,
+    /// The window this frame's Enter, Esc or Alt+letter goes to (the last dialog drawn
+    /// the frame before, else the active window), and that key; `hot_used` once a button
+    /// took it. The windows drawn this frame (name, dialog).
+    front: Option<String>,
+    hot: Option<Hot>,
+    pub hot_used: bool,
+    drawn: Vec<(String, bool)>,
+    /// "Not Found!" and "ambiguous!", for a name typed in frmInteract's combo.
+    pub combo_words: [String; 2],
+}
+
+/// A key for a window's buttons: Enter its Default button, Esc its Cancel button, Alt
+/// with a letter the control whose caption underlines it.
+#[derive(Clone, Copy, PartialEq)]
+enum Hot {
+    Enter,
+    Esc,
+    Alt(char),
 }
 
 impl Desk {
@@ -380,6 +400,11 @@ impl Desk {
             carry: None,
             lift: 0.0,
             ctx: ctx.clone(),
+            front: None,
+            hot: None,
+            hot_used: false,
+            drawn: Vec::new(),
+            combo_words: Default::default(),
         })
     }
 
@@ -398,6 +423,25 @@ impl Desk {
             None => SCREEN,
         };
         self.touch |= self.ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })));
+        // The keys for buttons go to the window in front: the last dialog drawn (the
+        // help's only when clicked), else the active window, else the only one.
+        let drawn = std::mem::take(&mut self.drawn);
+        let front = drawn.iter().rev().find(|(f, d)| *d && (!f.starts_with("frmHelp") || self.active.as_deref() == Some(f))).map(|x| x.0.clone());
+        self.front = front.or_else(|| self.active.clone().filter(|a| drawn.iter().any(|x| &x.0 == a))).or_else(|| (drawn.len() == 1).then(|| drawn[0].0.clone()));
+        // A box in a window closed since loses the typing.
+        if !drawn.is_empty() && self.focus.as_ref().is_some_and(|f| !drawn.iter().any(|x| f.starts_with(&format!("{}.", x.0)))) {
+            self.focus = None;
+        }
+        self.hot = self.ctx.input(|i| match () {
+            _ if i.key_pressed(egui::Key::Enter) && !i.modifiers.alt => Some(Hot::Enter),
+            _ if i.key_pressed(egui::Key::Escape) => Some(Hot::Esc),
+            _ if i.modifiers.alt && !i.modifiers.ctrl => i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, repeat: false, .. } => Some(key.name()).filter(|n| n.len() == 1).and_then(|n| n.chars().next()).map(Hot::Alt),
+                _ => None,
+            }),
+            _ => None,
+        });
+        self.hot_used = false;
         let p = self.ctx.layer_painter(egui::LayerId::background());
         p.rect_filled(screen, 0.0, Color32::BLACK);
         if self.shell {
@@ -481,8 +525,13 @@ impl Desk {
 
     /// Makes a control start hidden, as if designed so.
     pub fn hide_by_default(&mut self, form: &str, k: &str) {
+        self.prop(form, k, "Visible", 0);
+    }
+
+    /// Sets a control's design property (a remake window's Default or Cancel button).
+    pub fn prop(&mut self, form: &str, k: &str, p: &str, n: i64) {
         if let Some(c) = self.forms.get_mut(form).and_then(|f| f.controls.iter_mut().find(|c| key(&c.name, c.index) == k)) {
-            c.props.insert("Visible".into(), Val::N(0));
+            c.props.insert(p.into(), Val::N(n));
         }
     }
 
@@ -543,6 +592,34 @@ impl Desk {
         self.ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("win", form))));
     }
 
+    /// The window keys go to this frame.
+    pub fn hot_form(&self) -> Option<&str> {
+        self.front.as_deref()
+    }
+
+    /// Whether this frame's Enter, Esc or Alt+letter presses control `c` of `form`: its
+    /// Default or Cancel button, or the access key of its caption. In the play windows
+    /// (KeyPreview) fn14CB's own Alt keys come first.
+    fn hot_hit(&mut self, form: &str, c: &Control, caption: &str) -> bool {
+        if self.hot_used || self.front.as_deref() != Some(form) {
+            return false;
+        }
+        let flag = |p: &str| num(&c.props, p).is_some_and(|v| v != 0);
+        let mdi = self.drawn.iter().rev().find(|x| x.0 == form).is_some_and(|x| !x.1);
+        let preview = mdi && self.forms.get(form).is_some_and(|f| num(&f.props, "KeyPreview").is_some_and(|v| v != 0));
+        let hit = match self.hot {
+            Some(Hot::Enter) => flag("Default"),
+            Some(Hot::Esc) => flag("Cancel"),
+            Some(Hot::Alt(ch)) => {
+                let (s, at) = accel(caption);
+                at.and_then(|i| s.chars().nth(i)).is_some_and(|x| x.eq_ignore_ascii_case(&ch)) && !(preview && "SLPRO0123456789".contains(ch))
+            }
+            None => false,
+        };
+        self.hot_used |= hit;
+        hit
+    }
+
     /// Draws an MDI child window (or, with `dialog`, a window above everything, centred
     /// unless placed) and returns what the player did on it.
     pub fn window(&mut self, ctx: &egui::Context, form: &str, mut v: View, dialog: bool) -> Ev {
@@ -563,6 +640,19 @@ impl Desk {
             let fit = (area.width() / outer.x).min(area.height() / outer.y).min(2.0);
             let Some((p, k)) = self.place.get(form).copied().unwrap_or(Some((area.center() - outer * fit / 2.0, fit))) else { return ev };
             (clip, screen_at, self.s) = (self.ctx.content_rect(), Rect::from_min_size(p - vec2(0.0, self.lift), outer * k), k);
+        }
+        self.drawn.push((form.to_string(), dialog));
+        // A dialog's first box takes the typing, as Windows gave the first tab stop the
+        // focus (not on touch, where that would bring up the keyboard).
+        if dialog && !self.touch && self.hot_form() == Some(form) && !self.focus.as_ref().is_some_and(|x| x.starts_with(&format!("{form}."))) {
+            let shown = |c: &&Control| {
+                let k = key(&c.name, c.index);
+                v.shown.get(&k).copied().unwrap_or(num(&c.props, "Visible").unwrap_or(1) != 0) && v.enabled.get(&k).copied().unwrap_or(num(&c.props, "Enabled").unwrap_or(1) != 0)
+            };
+            let first = f.controls.iter().filter(shown).filter(|c| c.kind == "TextBox" && num(&c.props, "MultiLine").unwrap_or(0) == 0 || editable(c)).min_by_key(|c| num(&c.props, "TabIndex").unwrap_or(0));
+            if let Some(c) = first {
+                self.focus = Some(format!("{form}.{}", key(&c.name, c.index)));
+            }
         }
         let resp = egui::Area::new(egui::Id::unique(("win", form))).order(order).fixed_pos(screen_at.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(clip);
@@ -618,6 +708,22 @@ impl Desk {
         });
         self.s = base;
         let (pressed, moved) = resp.inner;
+        // The Default button with a typed name that names nobody (cmdOK_Click): the box
+        // flashes "Not Found!" or "ambiguous!" and the window stays.
+        let default = ev.clicked.as_deref().and_then(|k| f.controls.iter().find(|c| key(&c.name, c.index) == k)).is_some_and(|c| num(&c.props, "Default").is_some_and(|x| x != 0));
+        for c in f.controls.iter().filter(|c| default && editable(c)) {
+            let k = key(&c.name, c.index);
+            let items = v.items.get(&k).cloned().unwrap_or_default();
+            let now = ctx.input(|i| i.time);
+            let words = self.combo_words.clone();
+            let st = self.state(form, &k);
+            if !st.text.trim().is_empty() && st.sel.is_none() {
+                let t = st.text.to_uppercase();
+                let hits = items.iter().filter(|n| n.to_uppercase().starts_with(&t)).count();
+                st.flash = Some((words[usize::from(hits > 1)].clone(), now + 1.0));
+                ev.clicked = None;
+            }
+        }
         if pressed || ev.clicked.is_some() {
             self.active = Some(form.to_string());
         }
@@ -742,6 +848,9 @@ impl Desk {
                 ev.dropped = Some((k.to_string(), dr));
             }
             clicked = false;
+        }
+        if enabled && (button || c.kind == "Label") && self.hot_hit(form, c, &caption) {
+            clicked = true;
         }
         if clicked && enabled {
             ev.clicked = Some(k.to_string());
@@ -1030,15 +1139,47 @@ impl Desk {
                 cv.fill(x, y, w, h, Color32::WHITE);
                 cv.sunken(x, y, w, h);
                 let items = v.items.get(k).cloned().unwrap_or_default();
-                let sel = self.state(form, k).sel;
-                let shown = self.one_line(&ft, sel.and_then(|s| items.get(s)).unwrap_or(&caption), w - 22.0);
-                self.label_text(cv, Rect::from_min_size(pos2(x + 4.0, y), vec2(w - 22.0, h)), &ft, &shown, ink, 0, true, false);
                 let br = Rect::from_min_size(pos2(x + w - 18.0, y + 2.0), vec2(16.0, h - 4.0));
+                let me = format!("{form}.{k}");
+                // Style 0 takes a typed name: an exact or the one prefix match picks it.
+                let typing = editable(c) && enabled && self.focus.as_deref() == Some(&me);
+                let now = ui.input(|i| i.time);
+                if typing {
+                    let st = self.state(form, k);
+                    let before = st.text.clone();
+                    ui.input(|i| {
+                        for e in &i.events {
+                            match e {
+                                egui::Event::Text(t) => st.text.push_str(t),
+                                egui::Event::Key { key: egui::Key::Backspace, pressed: true, .. } => {
+                                    st.text.pop();
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
+                    if st.text != before {
+                        st.flash = None;
+                        let t = st.text.to_uppercase();
+                        let pre: Vec<usize> = (0..items.len()).filter(|&n| items[n].to_uppercase().starts_with(&t)).collect();
+                        st.sel = (0..items.len()).find(|&n| items[n].to_uppercase() == t).or((pre.len() == 1).then(|| pre[0])).filter(|_| !t.is_empty());
+                    }
+                }
+                let st = self.state(form, k).clone();
+                let flash = st.flash.filter(|f| f.1 > now).map(|f| f.0);
+                if flash.is_some() {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                }
+                let text = flash.unwrap_or(if editable(c) && !st.text.is_empty() { st.text.clone() } else { st.sel.and_then(|s| items.get(s)).unwrap_or(&caption).clone() });
+                let shown = self.one_line(&ft, &text, w - 22.0) + if typing && (now * 2.0) as i64 % 2 == 0 { "|" } else { "" };
+                self.label_text(cv, Rect::from_min_size(pos2(x + 4.0, y), vec2(w - 22.0, h)), &ft, &shown, ink, 0, true, false);
                 cv.fill(br.left(), br.top(), br.width(), br.height(), FACE);
                 cv.button(br.left(), br.top(), br.width(), br.height(), down);
                 cv.arrow(br.center(), 2);
-                let me = format!("{form}.{k}");
-                if clicked {
+                let on_text = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x < cv.r(br).left());
+                if clicked && editable(c) && on_text && !self.touch {
+                    self.focus = Some(me.clone());
+                } else if clicked {
                     self.combo = if self.combo.as_deref() == Some(&me) { None } else { Some(me.clone()) };
                 }
                 if self.combo.as_deref() == Some(&me) {
@@ -1069,7 +1210,11 @@ impl Desk {
                         }
                     });
                     if let Some(n) = picked {
-                        self.state(form, k).sel = Some(n);
+                        let st = self.state(form, k);
+                        st.sel = Some(n);
+                        if editable(c) {
+                            st.text = items[n].clone();
+                        }
                         self.combo = None;
                         ev.changed = Some(k.to_string());
                     }
@@ -1412,6 +1557,11 @@ fn symbol(s: &str) -> String {
             _ => c,
         })
         .collect()
+}
+
+/// A drop-down combo the player can type in (Style 0, as frmInteract's names).
+fn editable(c: &Control) -> bool {
+    c.kind == "ComboBox" && num(&c.props, "Style").unwrap_or(0) == 0
 }
 
 fn strip_amp(s: &str) -> String {
