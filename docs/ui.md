@@ -91,8 +91,10 @@ Taken while building; reviewed at play-test.
   character has worked out (balance.md), at the original's 14-pixel step on gray, visited
   squares black, the facing cursor; centred on the party, or on the map's middle with no
   cursor while lost (the level shown is then the last one known); the cursor blinks every
-  half second. As the original at its default size, only the maze shows. Not matched yet:
-  the full-size window (level scroll bar, "Level N of M", the info line, numbered edges).
+  half second. As the original at its default size, only the maze shows; Shift with , and
+  . turn it a level down or up (its hidden scroll bar, fn14CB), to the deepest level
+  mapped. Not matched yet: the full-size window (level scroll bar, "Level N of M", the
+  info line, numbered edges); the original sized it from a window table not traced.
 - **Party order**: the Party window's < and > show the previous or next member, and Up
   and Down move the shown member among the followers (not in a fight), between Options
   and a narrower Leave.
@@ -160,8 +162,8 @@ Taken while building; reviewed at play-test.
   sounds); No HELP Sound (HELP.WAV with "Help! My hits are 7/80!"); No Autosave (the
   dungeon's saves wait for the city); No Automap Cursor Blink. The font buttons and
   Default stay grey: the remake's fonts are fixed. Backup/Restore are Cloud Saves.
-- **Control Panel** (toolbar F10): Auto Change Lev (the AutoMap turns to the party's
-  level, else stays), Hide ("..." is Hidden! to Pickup Character), Preload Char. (the
+- **Control Panel** (toolbar F10): Auto Change Lev (the AutoMap turns back to the party's
+  level as it moves, else stays), Hide ("..." is Hidden! to Pickup Character), Preload Char. (the
   menu starts with the character loaded), No Perception Msgs. (no Perceive Ahead or
   perceiving squares unasked); Game Options...; Window Control's Reset and Show, and
   Adjust to Display as Reset (the remake always fits the desktop).
