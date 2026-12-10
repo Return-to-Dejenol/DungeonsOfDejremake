@@ -30,6 +30,9 @@ pub struct Companion {
     /// its monster's (w31).
     #[serde(default)]
     pub align: Option<i16>,
+    /// The name it was given (COMPNAME, 15 characters); blank for none.
+    #[serde(default)]
+    pub name: String,
 }
 
 impl Companion {
@@ -747,6 +750,11 @@ fn leave_chance(c: &Character, d: &GameData, comp: &Companion) -> f64 {
     ((x / 2.0 + 15.0 * hurt) / 2.0).clamp(0.0, 90.0)
 }
 
+/// How loosely a companion is held (fn0D78), 0 to 90, for its Info page's words.
+pub fn leave_odds(c: &Character, d: &GameData, comp: &Companion) -> f64 {
+    leave_chance(c, d, comp)
+}
+
 impl Game {
     /// Each companion swings once at the weakest foe (MORDOR.EXE): its own attack
     /// against the foe's defense, critical +4 and backstab +1; its master earns a
@@ -962,7 +970,7 @@ impl Game {
                     break;
                 }
                 let foe = &mut f.foes[fi];
-                joined.push(Companion { monster: foe.monster, hp: foe.hp, max_hp: foe.max_hp, bind: -10, id: companion_id(&self.party[0], d, foe.monster), align: None });
+                joined.push(Companion { monster: foe.monster, hp: foe.hp, max_hp: foe.max_hp, bind: -10, id: companion_id(&self.party[0], d, foe.monster), align: None, name: String::new() });
                 foe.hp = 0;
             }
             f.offers[g] = 0;
@@ -974,6 +982,46 @@ impl Game {
             self.say(format!("The {} joins you as a companion!", d.monsters[c.monster].name));
             self.party[0].companions.push(c);
         }
+    }
+
+    /// Member i lets companion k go, or attacks it (fn0B6C, monCheckCompAttack). A bound
+    /// one let go may turn on the party (always two alignments apart, an evil one 75%,
+    /// a neutral one 15%), an attacked one always does, and joins the monsters here, or
+    /// starts a fight; one too far from the monsters' alignment refuses. True when it
+    /// turned (and is gone); false leaves it with the member.
+    pub fn turn_companion(&mut self, d: &GameData, i: usize, k: usize, attack: bool) -> bool {
+        let Some(comp) = self.party[i].companions.get(k).cloned() else { return false };
+        if comp.bind <= 0 && !attack {
+            return false;
+        }
+        let (al, mine) = (comp.alignment(d), i16::from(self.party[i].alignment));
+        let m = &mut self.party[i];
+        let turns = al.abs_diff(mine) > 1 || al == 2 && m.rnd() * 100.0 < 75.0 || al == 1 && m.rnd() * 100.0 < 15.0 || attack;
+        let label = if comp.name.trim().is_empty() { format!("{}{}", d.t(0x582d_1544), k + 1) } else { format!("\"{}\"", comp.name.trim()) };
+        if let Some(f) = self.fight.as_ref().filter(|f| !f.over())
+            && f.foes.first().is_some_and(|x| d.monsters[x.monster].w(31).abs_diff(al) > 1)
+        {
+            let line = if i == 0 { d.t(0xbc31_8a32).to_string() } else { format!("{}{}", self.quoted(i), d.t(0x6b0b_0af5)) };
+            self.say(line);
+            return false;
+        }
+        if !turns {
+            return false;
+        }
+        self.party[i].companions.remove(k);
+        let (pos, n) = (self.pos(), self.party.len());
+        let f = self.fight.get_or_insert_with(|| crate::combat::Fight { shown: Vec::new(), foes: Vec::new(), round: 0, order: None, back: pos, lair: false, peaceful: false, chest: None, defending: vec![false; n], gold: 0, opening: None, offers: Vec::new() });
+        let group = f.foes.iter().map(|x| x.group + 1).max().unwrap_or(0);
+        f.foes.push(crate::combat::Foe { monster: comp.monster, hp: comp.hp, max_hp: comp.max_hp, group });
+        f.offers.push(0);
+        f.peaceful = false;
+        let line = match (i, attack) {
+            (0, true) => format!("{}{label}!", d.t(0x2013_9f87)),
+            (0, false) => format!("{label}{}", d.t(0xd27f_f6a0)),
+            _ => format!("{}: {label}{}", self.quoted(i), d.t(0x5e3f_89e0)),
+        };
+        self.say(line);
+        true
     }
 }
 
@@ -1026,7 +1074,7 @@ impl Game {
         lead.pay(price);
         let hp = i32::from(d.monsters[m].hp.max(1));
         let bind = (5 + d.monsters[m].level).clamp(1, 10);
-        lead.companions.push(Companion { monster: m, hp, max_hp: hp, bind, id: 0, align: Some(al as i16) });
+        lead.companions.push(Companion { monster: m, hp, max_hp: hp, bind, id: 0, align: Some(al as i16), name: String::new() });
         if d.monsters[m].level > 0 {
             self.store.companions[m][al] -= 1;
         }

@@ -221,6 +221,20 @@ pub struct Character {
     #[serde(default)]
     pub buffers: [Option<Buf>; 10],
     pub kills: u32,
+    /// The Char tab's counters (the record's @2263): deaths, raises with complications,
+    /// monster and item quests done, seconds played, and the day created (m/d/yyyy).
+    #[serde(default)]
+    pub deaths: u32,
+    #[serde(default)]
+    pub complications: u32,
+    #[serde(default)]
+    pub mon_quests: u32,
+    #[serde(default)]
+    pub item_quests: u32,
+    #[serde(default)]
+    pub play_secs: f64,
+    #[serde(default)]
+    pub created: String,
     /// Combat rules for when this character is AI-controlled, first match wins.
     #[serde(default)]
     pub macros: Vec<Rule>,
@@ -241,6 +255,9 @@ pub struct Character {
     /// Or bring back this item (index into `GameData::items`).
     #[serde(default)]
     pub quest_item: Option<usize>,
+    /// The quest monster killed, until the next level ("Your quest has been completed.").
+    #[serde(default)]
+    pub quest_done: Option<usize>,
     /// Items kept in the bank, 40 at most (the record's second item list).
     #[serde(default)]
     pub vault: Vec<Held>,
@@ -341,6 +358,12 @@ impl Character {
             deepest: 0,
             password: String::new(),
             kills: 0,
+            deaths: 0,
+            complications: 0,
+            mon_quests: 0,
+            item_quests: 0,
+            play_secs: 0.0,
+            created: String::new(),
             macros: ai::preset(ai::Role::Fighter, |_| None),
             companions: Vec::new(),
             allies: Vec::new(),
@@ -348,6 +371,7 @@ impl Character {
             age_days: 16 * 365,
             quest: None,
             quest_item: None,
+            quest_done: None,
             vault: Vec::new(),
             rocked: false,
             carrying: None,
@@ -485,6 +509,49 @@ impl Character {
         self.buffs.see_invisible || self.worn(d, 3)
     }
 
+    /// Under Protection, from a spell or a worn item (the Stats tab's "Protected").
+    pub fn protected(&self, d: &GameData) -> bool {
+        self.buffs.protection > 0 || self.worn(d, 2)
+    }
+
+    /// The guild that gives ability `i` its rating (fn11D4's choice): the joined guild
+    /// with the best (level - 1) x rate.
+    pub fn ability_guild(&self, data: &GameData, i: usize) -> usize {
+        (0..self.levels.len()).filter(|&g| self.levels[g] > 0).max_by(|&a, &b| {
+            let f = |g: usize| f64::from(self.levels[g] - 1) * f64::from(Self::guild_ability(data, g, i));
+            f(a).total_cmp(&f(b))
+        }).unwrap_or(self.guild)
+    }
+
+    /// Attack and defense as the Char tab splits them (sub151C): the best guild's with
+    /// the base 10, the stats' (and Protection's), and the worn items'.
+    pub fn ad_parts(&self, data: &GameData, t: &Tuning) -> [(i32, i32); 3] {
+        let (a, d) = self.att_def(data, t);
+        let guild = |k: usize| 10 + self.guild_best(|g, l| guild_ad(data, g, l)[k]) as i32;
+        let mut items = (0, 0);
+        for h in self.items.iter().filter(|h| h.equipped) {
+            let (it, kin) = (&data.items[h.item], crate::magic::kin(h, self.alignment));
+            let ad = |v: i16| if kin == 1 { (f64::from(v) / 2.0).round_ties_even() as i32 } else { i32::from(crate::magic::aligned(v, kin)) };
+            items = (items.0 + ad(it.attack), items.1 + ad(it.defense));
+        }
+        let g = (guild(0), guild(1));
+        [g, (a - g.0 - items.0, d - g.1 - items.1), items]
+    }
+
+    /// An item dragged onto another pack slot (lblItem_DragDrop): the two change places,
+    /// or past the last item it goes to the end; the hands (slot 0) stay.
+    pub fn swap_items(&mut self, a: usize, b: usize) {
+        if a == 0 || b == 0 || a == b || a >= self.items.len() {
+            return;
+        }
+        if b < self.items.len() {
+            self.items.swap(a, b);
+        } else {
+            let h = self.items.remove(a);
+            self.items.push(h);
+        }
+    }
+
     /// Attack and defense as MORDOR.EXE keeps them: 10 each, the stat bonus, the best
     /// guild's A/D and the equipped items. The stat bonus is the original's (+4 a point
     /// of STR and DEX above 12, -4 below 8) on the melee rating, and STR above 15 adds
@@ -590,6 +657,7 @@ impl Character {
         if self.gold + self.bank < gold {
             return Err((MAKE_LEVEL, data.t(0x778e_55d4).into()));
         }
+        self.item_quests += u32::from(self.quest_item.is_some());
         // The quest item is handed in.
         if let Some(it) = self.quest_item.take()
             && let Some(slot) = self.items.iter().position(|h| h.item == it && !h.equipped)
@@ -597,6 +665,7 @@ impl Character {
             self.items.remove(slot);
         }
         self.pay(gold);
+        self.quest_done = None;
         let g = &data.guilds[self.guild];
         let highest = self.levels.iter().all(|&l| l <= self.level());
         // Unedited preset macros take up the spells the new level brings.
@@ -1001,6 +1070,7 @@ pub(crate) fn complications(data: &GameData, c: &mut Character) -> Option<u32> {
         c.age_days += 54;
         return None;
     }
+    c.complications += 1;
     for s in 0..6 {
         c.stats[s] = (c.stats[s] - 5).max(r.stat_min[s]);
     }
@@ -1659,6 +1729,7 @@ impl Game {
         }
         m.hp = 0;
         m.life = Life::Dead(m.pos);
+        m.deaths += 1;
         // Death clears the ailments (mdrcharIsDead -> sub048C), loses the companions and
         // drops the body carried where it falls.
         m.buffs = Buffs::default();
@@ -2281,7 +2352,7 @@ mod tests {
         // One dead companion is carried, the one with the most hits; none while carrying.
         g.enter_dungeon(&d).unwrap();
         let kobold = d.monsters.iter().position(|m| m.name == "Kobold").unwrap();
-        let pet = |max_hp| Companion { monster: kobold, hp: max_hp, max_hp, bind: 10, id: 0, align: None };
+        let pet = |max_hp| Companion { monster: kobold, hp: max_hp, max_hp, bind: 10, id: 0, align: None, name: String::new() };
         g.party[0].companions = vec![pet(10), pet(20), pet(30)];
         crate::monsters::companion_hurt(&mut g, &d, 0, 0, 99);
         crate::monsters::companion_hurt(&mut g, &d, 0, 1, 99);
@@ -2595,7 +2666,7 @@ mod tests {
         let mut g = Game::new(hero(&d, "Tamer", 0, 1, 1, 5));
         g.enter_dungeon(&d).unwrap();
         let orc = d.monsters.iter().position(|m| m.name == "Orc").unwrap();
-        g.party[0].companions.push(crate::monsters::Companion { monster: orc, hp: 20, max_hp: 20, bind: 3, id: 0, align: None });
+        g.party[0].companions.push(crate::monsters::Companion { monster: orc, hp: 20, max_hp: 20, bind: 3, id: 0, align: None, name: String::new() });
         let mut ticks = 0;
         while !g.party[0].companions.is_empty() && ticks < 20_000 {
             g.ailments(&d);
@@ -2619,7 +2690,7 @@ mod tests {
         let drake = (0..d.monsters.len()).find(|&m| d.monsters[m].specials & 8 != 0 && d.monsters[m].power_level > 20).unwrap();
         let mut h = Game::new(hero(&d, "Keeper", 0, 1, 1, 5));
         h.enter_dungeon(&d).unwrap();
-        h.party[0].companions.push(crate::monsters::Companion { monster: drake, hp: 500, max_hp: 500, bind: 100, id: 0, align: None });
+        h.party[0].companions.push(crate::monsters::Companion { monster: drake, hp: 500, max_hp: 500, bind: 100, id: 0, align: None, name: String::new() });
         let foes = (0..4).map(|_| crate::combat::Foe { monster: orc, hp: 1000, max_hp: 1000, group: 0 }).collect();
         h.fight = Some(crate::combat::Fight { shown: Vec::new(), foes, round: 0, order: None, back: h.pos(), lair: false, peaceful: false, chest: None, defending: vec![false], gold: 0, opening: None, offers: vec![0] });
         let t = Tuning::load(&[]).unwrap();
@@ -2977,5 +3048,34 @@ mod tests {
             let kills: u32 = g.party.iter().map(|m| m.kills).sum();
             eprintln!("floor {floor}: {kills} kills, {} living", g.living().len());
         }
+    }
+
+    /// The Char tab's death count (mdrcharSetDead), pack slots dragged onto each other
+    /// (lblItem_DragDrop), and companions let go or attacked (fn0B6C).
+    #[test]
+    fn counters_and_companions_as_the_original() {
+        let d = data();
+        let mut g = Game::new(hero(&d, "Counter", 0, 1, 1, 5));
+        g.enter_dungeon(&d).unwrap();
+        let hp = g.party[0].hp;
+        assert!(g.hurt(&d, 0, hp + 1));
+        assert_eq!(g.party[0].deaths, 1);
+        let mut c = hero(&d, "Packer", 0, 1, 1, 5);
+        let (a, b) = (c.items[1].item, c.items[2].item);
+        c.swap_items(1, 2);
+        assert_eq!((c.items[1].item, c.items[2].item), (b, a));
+        c.swap_items(1, 0);
+        assert_eq!((c.items[0].item, c.items[1].item), (HANDS, b), "the hands stay");
+        c.swap_items(1, 39);
+        assert_eq!(c.items.last().map(|h| h.item), Some(b), "past the last, to the end");
+        let orc = d.monsters.iter().position(|m| m.name == "Orc").unwrap();
+        let mut g = Game::new(hero(&d, "Tamer2", 0, 1, 1, 5));
+        g.enter_dungeon(&d).unwrap();
+        g.party[0].companions.push(Companion { monster: orc, hp: 20, max_hp: 20, bind: -10, id: 0, align: None, name: "Grunt".into() });
+        assert!(!g.turn_companion(&d, 0, 0, false), "one of its own will just leaves");
+        assert!(g.turn_companion(&d, 0, 0, true), "an attacked one turns");
+        assert!(g.party[0].companions.is_empty());
+        assert_eq!(g.fight.as_ref().map(|f| f.foes[0].monster), Some(orc));
+        assert!(g.log.last().is_some_and(|l| l.contains("\"Grunt\"")));
     }
 }
