@@ -22,6 +22,12 @@ pub enum Target {
     /// The ally (or self) with the lowest share of hits.
     LowestAlly,
     Myself,
+    /// The monster group the player's cursor is on (gv1E66 @4), else the first alive.
+    Group(u8),
+    /// The party member the player named ("Cast on Who?").
+    Member(u8),
+    /// One of the caster's companions (frmInteract's buttons 1-4).
+    Companion(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

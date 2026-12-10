@@ -953,6 +953,11 @@ impl Game {
     /// Takes up a peaceful group's offer to join (fn14CB, key J): those that offered come
     /// along of their own will (binding -10), as room allows.
     pub fn accept_offer(&mut self, d: &GameData) {
+        // With no room the offer stands.
+        let offered = self.fight.as_ref().is_some_and(|f| f.peaceful && f.offers.iter().any(|&o| o > 0));
+        if offered && self.party[0].companions.len() >= MAX_COMPANIONS {
+            return self.say(d.t(0xab35_df16));
+        }
         let Some(f) = self.fight.as_mut().filter(|f| f.peaceful) else { return };
         let mut joined = Vec::new();
         for g in 0..f.offers.len() {

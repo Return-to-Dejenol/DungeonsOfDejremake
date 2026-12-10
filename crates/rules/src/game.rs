@@ -1386,22 +1386,22 @@ impl Game {
         Ok(())
     }
 
+    /// Turning, in a fight too; not while the controlled character is paralysed (fn14CB).
     pub fn turn(&mut self, data: &GameData, by: u8) {
-        if self.fight.is_none() {
-            for m in &mut self.party {
-                m.pos.facing = (m.pos.facing + by) % 4;
-            }
-            self.perceive_ahead(data);
+        if self.party[0].status.paralysis > 0 {
+            return;
         }
+        for m in &mut self.party {
+            m.pos.facing = (m.pos.facing + by) % 4;
+        }
+        self.perceive_ahead(data);
     }
 
+    /// A step, in a fight too (fn14CB): out of the monsters' room they get their free
+    /// attack on the party leaving (`walk_out`); within it the fight goes on.
     pub fn step(&mut self, data: &GameData, t: &Tuning) {
-        if let Some(f) = &self.fight {
-            if !f.peaceful {
-                return self.say("You can't walk away; choose Run.");
-            }
-            // Peaceful monsters let you walk on through; they stay in their room.
-            self.shelve(data);
+        if self.party[0].status.paralysis > 0 {
+            return;
         }
         let Some(f) = self.floor(data) else { return };
         let Pos { x, y, facing, .. } = self.pos();
@@ -1413,6 +1413,9 @@ impl Game {
         let to = ahead(f, x, y, facing).filter(|&(nx, ny)| (side(f, x, y, facing) != Side::Wall || secret) && f.square(nx, ny).flags & square::ROCK == 0);
         // Walking into a wall (fn14CB).
         let Some((nx, ny)) = to else { return self.sound(35, None) };
+        if self.fight.is_some() && f.square(nx, ny).area != f.square(x, y).area && !self.walk_out(data, t) {
+            return;
+        }
         self.said = Default::default();
         if secret {
             self.say(data.t(0x3c78_91e7));
@@ -1694,9 +1697,13 @@ impl Game {
         let Some(f) = self.floor(data) else { return };
         let p = self.pos();
         let flags = f.square(p.x, p.y).flags;
-        if self.fight.is_some() {
-            self.say(data.t(0x17ef_8df8));
-        } else if flags & square::STAIRS_UP != 0 {
+        // Taking stairs or a chute in a fight is leaving the room (fn14CB, key T).
+        let chute = flags & square::CHUTE != 0 && f.chutes.iter().any(|c| c.at == (p.x, p.y) && c.drop > 0);
+        let way = flags & square::STAIRS_UP != 0 || flags & square::STAIRS_DOWN != 0 && p.floor < data.floors.len() || chute;
+        if way && self.fight.is_some() && !self.walk_out(data, t) {
+            return;
+        }
+        if flags & square::STAIRS_UP != 0 {
             if p.floor == 1 {
                 self.to_town(data, t);
             } else {
@@ -1707,7 +1714,7 @@ impl Game {
         } else if flags & square::STAIRS_DOWN != 0 && p.floor < data.floors.len() {
             self.set_pos(data, Pos { floor: p.floor + 1, ..p });
             self.arrive(data, t, p);
-        } else if flags & square::CHUTE != 0 && f.chutes.iter().any(|c| c.at == (p.x, p.y) && c.drop > 0) {
+        } else if chute {
             // Taking a chute drops by its table's floors (fn14CB, key T).
             let drop = f.chutes.iter().find(|c| c.at == (p.x, p.y)).map_or(1, |c| c.drop.max(1) as usize);
             self.set_pos(data, Pos { floor: (p.floor + drop).min(data.floors.len()), ..p });
@@ -2977,5 +2984,92 @@ mod tests {
             let kills: u32 = g.party.iter().map(|m| m.kills).sum();
             eprintln!("floor {floor}: {kills} kills, {} living", g.living().len());
         }
+    }
+
+    /// A hostile encounter of kobolds for the tests below, one group a hit count.
+    fn kobolds(d: &GameData, g: &Game, hps: &[i32], peaceful: bool) -> crate::combat::Fight {
+        let kobold = d.monsters.iter().position(|m| m.name == "Kobold").unwrap();
+        let foes = hps.iter().enumerate().map(|(k, &hp)| crate::combat::Foe { monster: kobold, hp, max_hp: hp, group: k as u8 }).collect();
+        crate::combat::Fight { shown: Vec::new(), foes, round: 0, order: None, back: g.pos(), lair: false, peaceful, chest: None, defending: vec![false; g.party.len()], gold: 0, opening: None, offers: vec![0; hps.len()] }
+    }
+
+    /// fn14CB: the party may turn and walk out of a hostile room, and take the stairs
+    /// in a fight; the monsters stay in their room (sub0835, sub0A64 mode 2).
+    #[test]
+    fn walks_out_of_a_fight() {
+        let (d, t) = (data(), Tuning::load(&[]).unwrap());
+        let f = &d.floors[0];
+        let bad = square::ROCK | square::PIT | square::CHUTE | square::TELEPORTER | square::ROTATOR | square::WATER | square::QUICKSAND;
+        let way = (0..f.height)
+            .flat_map(|y| (0..f.width).flat_map(move |x| (0..4u8).map(move |dir| (x, y, dir))))
+            .find(|&(x, y, dir)| ahead(f, x, y, dir).is_some_and(|(nx, ny)| side(f, x, y, dir) == Side::Open && f.square(x, y).area != 0 && f.square(nx, ny).area != f.square(x, y).area && (f.square(nx, ny).flags | f.square(x, y).flags) & bad == 0));
+        let (x, y, dir) = way.unwrap();
+        let mut g = Game::new(hero(&d, "Walker", 0, 1, 1, 10));
+        g.party[0].max_hp = 100_000;
+        g.party[0].hp = 100_000;
+        g.enter_dungeon(&d).unwrap();
+        g.set_pos(&d, Pos { x, y, floor: 1, facing: (dir + 1) % 4 });
+        g.fight = Some(kobolds(&d, &g, &[20], false));
+        g.turn(&d, 3);
+        assert_eq!(g.pos().facing, dir);
+        g.step(&d, &t);
+        assert_ne!((g.pos().x, g.pos().y), (x, y));
+        assert!(g.rooms.get(&(1, f.square(x, y).area)).is_some_and(|r| r.fight.is_some()), "the kobolds stay in their room");
+        // The stairs down mid-fight.
+        let i = f.squares.iter().position(|s| s.flags & square::STAIRS_DOWN != 0).unwrap();
+        g.set_pos(&d, Pos { x: i % f.width, y: i / f.width, floor: 1, facing: 0 });
+        g.fight = Some(kobolds(&d, &g, &[20], false));
+        g.take_stairs(&d, &t);
+        assert_eq!(g.pos().floor, 2);
+    }
+
+    /// The cursor's group (keys 1-4, lblMonster): a dead group's goes to the first alive.
+    #[test]
+    fn group_target_follows_the_cursor() {
+        let d = data();
+        let g = Game::new(hero(&d, "Aimer", 0, 1, 1, 5));
+        let mut f = kobolds(&d, &g, &[5, 9, 7], false);
+        assert_eq!(f.pick(crate::ai::Target::Group(1)), Some(1));
+        f.foes[1].hp = 0;
+        assert_eq!(f.pick(crate::ai::Target::Group(1)), Some(0));
+    }
+
+    /// fn14CB's J: with no room for companions the offer stands, with the original's line.
+    #[test]
+    fn full_companions_keep_the_offer() {
+        let d = data();
+        let mut g = Game::new(hero(&d, "Full", 0, 1, 1, 5));
+        let mut f = kobolds(&d, &g, &[5], true);
+        f.offers = vec![1];
+        let c = crate::monsters::Companion { monster: f.foes[0].monster, hp: 5, max_hp: 5, bind: 5, id: 0, align: None };
+        g.party[0].companions = vec![c; crate::monsters::MAX_COMPANIONS];
+        g.fight = Some(f);
+        g.accept_offer(&d);
+        assert_eq!(g.fight.as_ref().unwrap().offers, vec![1]);
+        assert_eq!(g.log.last().map(String::as_str), Some(d.t(0xab35_df16)));
+    }
+
+    /// "Cast on Who?": a heal goes to the member or companion named; Locate answers by
+    /// the way the party faces.
+    #[test]
+    fn spells_go_where_the_player_says() {
+        let (d, t) = (data(), Tuning::load(&[]).unwrap());
+        let mut g = Game::new(hero(&d, "Medic", 1, 1, HEALER, 10));
+        g.add_ally(&d, hero(&d, "Hurt", 0, 1, 1, 10)).unwrap();
+        g.enter_dungeon(&d).unwrap();
+        let s = magic::best_known(&g.party[0], &d, Magic::Heal).unwrap();
+        g.party[0].sp = 500;
+        g.party[0].hp = 1;
+        g.party[1].hp = 1;
+        magic::cast(&mut g, &d, &t, 0, s, crate::ai::Target::Member(1));
+        assert!(g.party[1].hp > 1 && g.party[0].hp == 1);
+        let kobold = d.monsters.iter().position(|m| m.name == "Kobold").unwrap();
+        g.party[0].companions.push(crate::monsters::Companion { monster: kobold, hp: 1, max_hp: 500, bind: 5, id: 0, align: None });
+        magic::cast(&mut g, &d, &t, 0, s, crate::ai::Target::Companion(0));
+        assert!(g.party[0].companions[0].hp > 1 && g.party[0].hp == 1);
+        let me = Pos { x: 5, y: 5, floor: 2, facing: 1 };
+        let at = Pos { x: 7, y: 6, floor: 3, facing: 0 };
+        assert_eq!(magic::locate_line(&d, me, "\"X\"", at), format!("\"X\"{}-1{}2{}1.", d.t(0x245a_5613), d.t(0x072c_223a), d.t(0xba09_ee62)));
+        assert_eq!(magic::locate_line(&d, me, "\"X\"", Pos { floor: 6, ..at }), format!("\"X\"{}", d.t(0x89b2_f25b)));
     }
 }

@@ -70,8 +70,10 @@ impl Fight {
         let alive = self.alive();
         match t {
             Target::Strongest => alive.max_by_key(|&i| self.foes[i].hp),
-            Target::Weakest | Target::LowestAlly | Target::Myself => alive.min_by_key(|&i| self.foes[i].hp),
             Target::First => alive.into_iter().next(),
+            // A dead group's cursor goes to the first alive (fn0DCD).
+            Target::Group(g) => self.groups_from(g).first().and_then(|&g| self.front(g)),
+            _ => alive.min_by_key(|&i| self.foes[i].hp),
         }
     }
 
@@ -595,19 +597,24 @@ impl Game {
         }
     }
 
-    /// Walking away: each hostile group gets a free attack (`free_attacks`, 98 at most);
-    /// the monsters stay in their room.
+    /// Running: back to the square the party came from, as walking out.
     fn leave(&mut self, data: &GameData, t: &Tuning) {
-        let Some(f) = self.fight.as_ref() else { return };
-        let (peaceful, back) = (f.peaceful, f.back);
-        if !peaceful {
-            self.free_attacks(data, t, 98);
-        }
-        if self.fight.is_some() {
-            self.shelve(data);
+        let Some(back) = self.fight.as_ref().map(|f| f.back) else { return };
+        if self.walk_out(data, t) {
             self.set_pos(data, back);
             crate::ai::tend(self, data, t);
         }
+    }
+
+    /// Leaving the monsters' room, on foot or by stairs or chute (sub0835): each hostile
+    /// group gets a free attack (sub0A64 mode 2, `free_attacks` at 98 at most), and the
+    /// monsters stay in their room. False if that killed the party.
+    pub(crate) fn walk_out(&mut self, data: &GameData, t: &Tuning) -> bool {
+        if self.fight.as_ref().is_some_and(|f| !f.peaceful) {
+            self.free_attacks(data, t, 98);
+        }
+        self.shelve(data);
+        !self.living().is_empty()
     }
 
     /// Provokes peaceful monsters.
