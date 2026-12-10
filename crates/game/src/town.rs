@@ -829,7 +829,7 @@ impl App {
         for a in 0..3 {
             v.enable(&format!("cmdRealign({a})"), sell.is_some_and(|k| comps[k].id == 0 && comps[k].alignment(d).clamp(0, 2) != a));
         }
-        v.enable("cmdSell", sell.is_some()).enable("cmdID", sell.is_some_and(|k| comps[k].id > 0));
+        v.enable("cmdSell", sell.is_some()).enable("cmdID", sell.is_some_and(|k| comps[k].id > 0)).enable("cmdIDInfo", sell.is_some());
         let ev = desk.window(ctx, F, v, false);
         if let Some(a) = ev.index("cmdAlign").filter(|_| choosing) {
             desk.state(F, "align").sel = Some(usize::from(a));
@@ -862,11 +862,16 @@ impl App {
         {
             msg = answer(&mut self.boxes, d, g.buy_companion(d, sel, m, al.unwrap_or(0)));
         }
+        // Info shows the creature picked, and the ID box's Info (and ID) the companion
+        // there, on the character window (sub150A mode 8).
+        let mut page = None;
         if ev.click("cmdInfo")
             && let Some((m, _)) = picked
         {
-            let mon = &d.monsters[m];
-            msg = format!("{}: level {}, attack {}, defense {}.", mon.name, mon.level, mon.attack, mon.defense);
+            page = Some(Err(m));
+        }
+        if let Some(k) = sell.filter(|_| ev.click("cmdIDInfo") || ev.click("cmdID")) {
+            page = Some(Ok(k));
         }
         if ev.click("cmdBind")
             && let Some(k) = bind
@@ -907,6 +912,11 @@ impl App {
             }
             self.say(msg);
             self.persist();
+        }
+        match page {
+            Some(Err(m)) => self.creature_info(desk, m, al.unwrap_or(0) as i16, 0),
+            Some(Ok(k)) => self.companion_info(desk, d, sel, k),
+            None => {}
         }
         done
     }

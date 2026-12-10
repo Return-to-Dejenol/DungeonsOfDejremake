@@ -495,6 +495,46 @@ fn char_page(c: &Character, d: &GameData, t: &Tuning) -> Lines {
     v
 }
 
+/// CHARSTAT.TXT (Shift+F6, sub151C case 6 writing): the version, the character, its
+/// items and bank items, then the Char tab's lines with the file's own (Total A/D, the
+/// guilds' A/D, the abilities' lead guilds), bold lines plain and the rest after a tab.
+pub(crate) fn charstat(c: &Character, d: &GameData, t: &Tuning) -> String {
+    let s = |k: u32| d.t(k).to_string();
+    let mut v: Vec<(String, bool)> = vec![
+        (format!("{}{}", s(0xa07d_dd0d), s(0xec42_1d85)), true),
+        (format!("{}\"{}\" ({} {})", s(0x6a44_c37a), c.name, s(game::ALIGNMENTS[usize::from(c.alignment)]), d.races[c.race].name), true),
+        (String::new(), true),
+        (s(0x45f4_49ea), true),
+    ];
+    v.extend(c.items.iter().enumerate().map(|(i, h)| (format!("{}{}. {}", if h.equipped { "* " } else { "  " }, vb_str(i), magic::item_name(d, h)), false)));
+    v.extend([(String::new(), true), (s(0xab42_33ba), true)]);
+    v.extend(c.vault.iter().enumerate().map(|(i, h)| (format!("{}. {}", vb_str(i), magic::item_name(d, h)), false)));
+    v.push((String::new(), true));
+    let [guild, stats, items] = c.ad_parts(d, t);
+    for (i, (_, _, text, style)) in char_page(c, d, t).into_iter().enumerate() {
+        v.push((text, style == 1));
+        match i {
+            // After Stats A/D, the total.
+            15 => v.extend([(s(0x5d2b_9259), true), (format!("{}/{}", vb_str(guild.0 + stats.0 + items.0), vb_str(guild.1 + stats.1 + items.1)), false)]),
+            23 => v.extend([(String::new(), true), (String::new(), true)]),
+            // After the stats, each guild's A/D and the abilities' lead guilds.
+            30 => {
+                v.extend([(String::new(), true), (s(0x8592_799c), true)]);
+                v.extend((0..d.guilds.len()).filter(|&g| c.levels[g] > 0).map(|g| {
+                    let [a, b] = c.guild_ad_of(d, g);
+                    (format!("{} ({}) {a}/{b}", d.guilds[g].name, c.levels[g]), false)
+                }));
+                v.extend([(String::new(), true), (s(0xda79_fbcb), true)]);
+                v.extend((0..game::ABILITIES.len()).filter(|&a| c.ability(d, a) > 0.0).map(|a| (format!("{} ({})", s(game::ABILITIES[a]), d.guilds[c.ability_guild(d, a)].name), false)));
+                v.push((String::new(), true));
+            }
+            _ => {}
+        }
+    }
+    v.extend([(String::new(), true), (s(0x895a_7818), true), (String::new(), true)]);
+    v.into_iter().map(|(text, bold)| if bold { format!("{text}\r\n") } else { format!("\t{text}\r\n") }).collect()
+}
+
 /// The Guild tab (sub151C case 7): the guilds joined with their levels, the Hall's three
 /// skill indexes, the current guild, and each ability's rating and the guild it is from.
 fn guild_page(c: &Character, d: &GameData) -> Lines {
@@ -601,7 +641,6 @@ impl App {
     }
 
     /// A creature in Confinement's stock on the companion Info page ("STORE: Name").
-    #[allow(dead_code)] // for Confinement's Info buttons
     pub(crate) fn creature_info(&mut self, desk: &mut Desk, monster: usize, align: i16, id: u8) {
         self.show_page(desk, Page::Store(monster, align, id));
     }
@@ -613,7 +652,6 @@ impl App {
 
     /// The experience and quest report (F5, the toolbar's Guild Experience Information;
     /// sub151C case 2): what the next level wants into Messages, then the quest.
-    #[allow(dead_code)] // for the toolbar and F5
     pub(crate) fn experience_report(&mut self, d: &GameData, t: &Tuning) {
         let sel = self.member();
         let Some(g) = self.game.as_mut() else { return };
@@ -949,8 +987,9 @@ impl App {
             && m == sel
             && let Some(g) = self.game.as_mut()
         {
-            if let Err(e) = g.party[sel].unstash(d, k) {
-                self.boxes.push((String::new(), e));
+            match g.party[sel].unstash(d, k) {
+                Ok(()) => g.retrieved(d, sel),
+                Err(e) => self.boxes.push((String::new(), e)),
             }
             desk.state("frmCityBank", "lstItems").sel = None;
         }
@@ -993,13 +1032,12 @@ impl App {
             }
             // The hands can't be dropped; nothing is said.
             (Some(2), Some(0)) => {}
-            // As the original: guild items stay, a cursed one worn stays, else it asks.
+            // As the original: guild items stay, else it asks (a cursed one worn is refused
+            // after, Deed::Drop).
             (Some(2), Some(i)) => {
                 let h = &g.party[sel].items[i];
                 if (500..512).contains(&d.items[h.item].w(10)) {
                     msg = d.t(0xd36b_3441).into();
-                } else if h.equipped && magic::cursed(d, h, g.party[sel].alignment) {
-                    msg = format!("{}{}. {}{}", d.t(0x8d15_b95b), i + 1, magic::item_name(d, h), d.t(0x3ddd_f38a));
                 } else {
                     self.dialog = Some(Dialog::Confirm(format!("{}{}?", d.t(0x4663_7a95), magic::item_name(d, h)), Deed::Drop(sel, i)));
                 }
@@ -1241,7 +1279,7 @@ impl App {
                         let last = g.party[from].items.len() - 1;
                         g.give_to(d, from, to, 0, Some(last));
                     }
-                    Ok(()) => {}
+                    Ok(()) => g.retrieved(d, from),
                 }
                 desk.state("frmCityBank", "lstItems").sel = None;
             } else if to != from {
