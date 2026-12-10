@@ -2225,6 +2225,19 @@ mod tests {
     }
 
     #[test]
+    fn spell_list_by_class() {
+        let d = data();
+        // A Mage lists only its school's classes, each spell from the guild that casts it.
+        let c = hero(&d, "Caster", 0, 0, 8, 10);
+        let classes = magic::classes(&c, &d);
+        assert!(classes.contains(&7) && !classes.contains(&0), "{classes:?}");
+        let charm = d.spells.iter().position(|s| s.name == "Charm Insect").unwrap();
+        assert_eq!(magic::row(&c, &d, charm).map(|r| r.0), Some(8));
+        // A pure Nomad has none.
+        assert!(magic::classes(&hero(&d, "Plain", 0, 1, 0, 10), &d).iter().all(|&k| k == 15 || k == 16));
+    }
+
+    #[test]
     fn nomad_shares_experience() {
         let (d, t) = (data(), Tuning::load(&[]).unwrap());
         let mut c = hero(&d, "Sharer", 0, 1, 1, 10);

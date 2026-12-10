@@ -213,9 +213,15 @@ Taken while building; reviewed at play-test.
   Objects tab's carry line shows what is carried. The remake's own party still carries
   its dead members.
 
+- **Spell list** (2026-12-09, as FRMCHAR3): the class box lists the classes the character's
+  guilds teach (within the remake's schools), "NO SPELLS" when none; the rows are the
+  chosen class's known spells with the first three letters of the guild cast from, the
+  spell level needed and the SP ("***" above 999), bold when castable now, and "No
+  Spells Yet" for an empty class.
+
 ## Not done yet
 
-- The spell list's type filter only offers "All"; the Look tab is sparse.
+- The Look tab is sparse.
 - Window positions are not saved per character as the original saved them.
 - Not matched yet: the store's inner sunken list boxes; Windows 95 title bars are drawn from memory
   (the comparison host draws Windows 11 ones).

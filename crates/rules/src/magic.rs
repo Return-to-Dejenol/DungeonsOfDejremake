@@ -121,6 +121,21 @@ pub fn power(c: &Character, d: &GameData, s: usize) -> f32 {
     joined().map(|g| spell_level(c.levels[g])).max().unwrap_or(0) as f32
 }
 
+/// The spell classes the character's guilds teach (sub1602), in class order.
+pub fn classes(c: &Character, d: &GameData) -> Vec<i16> {
+    (0..18).filter(|&k| (0..d.guilds.len()).any(|g| c.levels[g] > 0 && d.guilds[g].spell_rates[k as usize] > 0.0 && school(g, k))).collect()
+}
+
+/// A known spell's row in the spell list (cmbClass_Click): the guild it is cast from (of
+/// those able to cast it, the one with the highest spell level) and the spell level it
+/// needs there, Int(level x the lowest rate).
+pub fn row(c: &Character, d: &GameData, s: usize) -> Option<(usize, u32)> {
+    let can = (0..d.guilds.len()).filter(|&g| c.levels[g] > 0 && teaches(d, g, s) && needs(d, g, s) <= spell_level(c.levels[g]));
+    let g = can.clone().fold(None, |b: Option<usize>, g| if b.is_none_or(|b| spell_level(c.levels[g]) > spell_level(c.levels[b])) { Some(g) } else { b })?;
+    let rate = can.map(|g| d.guilds[g].spell_rates[d.spells[s].class as usize]).fold(f32::MAX, f32::min);
+    Some((g, (f64::from(d.spells[s].level) * f64::from(rate)).floor() as u32))
+}
+
 pub fn known(c: &Character, d: &GameData) -> Vec<usize> {
     (0..d.spells.len()).filter(|&s| power(c, d, s) > 0.0).collect()
 }

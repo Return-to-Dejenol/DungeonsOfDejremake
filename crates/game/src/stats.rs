@@ -510,27 +510,40 @@ impl App {
                 v.back(&k, SEL_BACK).fore(&k, Color32::WHITE);
             }
         }
-        // Spells: five rows in the light-yellow box.
-        let known = magic::known(c, d);
+        // Spells: the classes the guilds teach (sub1602), and five rows of the chosen
+        // class's known spells in the light-yellow box (cmbClass_Click, sub2424).
+        let classes = magic::classes(c, d);
+        let cl = desk.state(F, "cmbClass").sel.filter(|&i| i < classes.len()).unwrap_or(0);
+        desk.state(F, "cmbClass").sel = Some(cl);
+        let names = if classes.is_empty() { vec![d.t(0xdc25_7181).into()] } else { classes.iter().map(|&k| d.t(ddj_rules::library::CLASSES[k as usize]).to_string()).collect() };
+        v.items("cmbClass", names).enable("cmbClass", !classes.is_empty());
+        let known: Vec<usize> = magic::known(c, d).into_iter().filter(|&s| classes.get(cl) == Some(&d.spells[s].class)).collect();
         let n0 = desk.rect(F, "lblName(0)");
         let stop = desk.state(F, "vsbSpells").top.min(known.len().saturating_sub(5));
-        let spick = desk.state(F, "spells").sel;
-        v.items("cmbClass", vec!["All".into()]);
+        let spick = desk.state(F, "spells").sel.filter(|s| known.contains(s));
         for r in 0..5usize {
             let row = known.get(stop + r).copied();
+            let info = row.and_then(|s| magic::row(c, d, s));
+            let bold = row.is_some_and(|s| magic::castable(c, d, t, s));
             for base in ["lblName", "lblGuild", "lblLevel", "lblPoints"] {
                 let b = desk.rect(F, &format!("{base}(0)"));
                 if r > 0 {
                     v.clone_rect(&format!("{base}(0)"), r as u16, [b[0], b[1] + n0[3] * r as i32, b[2], b[3]]);
                 }
-                v.scroll(&format!("{base}({r})"), "vsbSpells", n0[3] as f32, known.len().saturating_sub(5));
+                v.scroll(&format!("{base}({r})"), "vsbSpells", n0[3] as f32, known.len().saturating_sub(5)).bold(&format!("{base}({r})"), bold);
             }
-            let sp = row.map(|s| &d.spells[s]);
-            v.text(&format!("lblName({r})"), sp.map_or(String::new(), |s| s.name.clone()));
+            let name = match row {
+                Some(s) => d.spells[s].name.clone(),
+                None if r == 0 && known.is_empty() => d.t(0x79ad_330f).into(),
+                None => String::new(),
+            };
+            v.text(&format!("lblName({r})"), name);
             if let Some(s) = row {
                 v.drag(&format!("lblName({r})"), Drag(3, sel, s));
             }
-            v.text(&format!("lblGuild({r})"), "").text(&format!("lblLevel({r})"), sp.map_or(String::new(), |s| s.level.to_string())).text(&format!("lblPoints({r})"), row.map_or(String::new(), |s| magic::sp_cost(c, d, s).to_string()));
+            let points = row.map_or(String::new(), |s| match magic::sp_cost(c, d, s) { n if n > 999 => d.t(0xe22c_13cd).into(), n => n.to_string() });
+            let guild = info.map_or(String::new(), |(g, _)| d.guilds[g].name.chars().take(3).collect());
+            v.text(&format!("lblGuild({r})"), guild).text(&format!("lblLevel({r})"), info.map_or(String::new(), |(_, l)| l.to_string())).text(&format!("lblPoints({r})"), points);
             if row.is_some() && row == spick {
                 v.back(&format!("lblName({r})"), SEL_BACK).fore(&format!("lblName({r})"), Color32::WHITE);
             }

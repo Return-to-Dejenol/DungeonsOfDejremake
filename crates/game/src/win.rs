@@ -52,6 +52,7 @@ pub struct View<'a> {
     enabled: HashMap<String, bool>,
     fore: HashMap<String, Color32>,
     back: HashMap<String, Color32>,
+    bold: HashMap<String, bool>,
     items: HashMap<String, Vec<String>>,
     pics: HashMap<String, (TextureId, Rect)>,
     drags: HashMap<String, Drag>,
@@ -100,6 +101,10 @@ impl<'a> View<'a> {
     }
     pub fn back(&mut self, k: &str, c: Color32) -> &mut Self {
         self.back.insert(k.into(), c);
+        self
+    }
+    pub fn bold(&mut self, k: &str, on: bool) -> &mut Self {
+        self.bold.insert(k.into(), on);
         self
     }
     pub fn items(&mut self, k: &str, v: Vec<String>) -> &mut Self {
@@ -673,7 +678,7 @@ impl Desk {
         let enabled = v.enabled.get(k).copied().unwrap_or(num(pr, "Enabled").unwrap_or(1) != 0);
         let fore = v.fore.get(k).copied().unwrap_or_else(|| num(pr, "ForeColor").map_or(Color32::BLACK, vb));
         let ink = if enabled { fore } else { SHADOW };
-        let ft = font(pr, &c.kind);
+        let ft = Ft { bold: v.bold.get(k).copied().unwrap_or(font(pr, &c.kind).bold), ..font(pr, &c.kind) };
         let align = num(pr, "Alignment").unwrap_or(0) as u8;
         let id = ui.scope_id().with((form, k));
         let back_of = |dflt: Color32| v.back.get(k).copied().unwrap_or_else(|| num(pr, "BackColor").map_or(dflt, vb));
