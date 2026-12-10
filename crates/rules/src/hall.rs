@@ -100,6 +100,27 @@ pub fn might(m: &Monster) -> i64 {
     base + i64::from(m.stats[5]) * 2 + i64::from(m.power_level) + 75 * i64::from((m.specials & 0x3fff).count_ones()) + 100 * i64::from(m.spells.count_ones())
 }
 
+/// Each guild's level titles (fn126E): below each level, its title's text id.
+const TITLES: [&[(u32, u32)]; 12] = [
+    &[(10, 0xc4c0_f25e), (20, 0xb5ab_6d13), (30, 0xa934_371d), (40, 0x6810_2063), (50, 0xa077_c1e4), (60, 0x1264_d2a6), (80, 0x953b_38ff), (100, 0xfdae_abfd), (130, 0x8f49_c48d), (150, 0x932e_7652), (190, 0xd7b4_6046), (220, 0xec5f_01a8), (u32::MAX, 0x26dd_7cd4)],
+    &[(10, 0x7409_01e3), (20, 0xcd77_8e55), (30, 0xaa09_eb22), (50, 0x7f22_88db), (70, 0xfc04_f3c1), (90, 0x3802_c4d1), (120, 0x7e59_d902), (140, 0xdde1_a55a), (160, 0x9b67_a879), (180, 0xa4a3_735d), (200, 0x39d9_472d), (230, 0x1f55_2275), (u32::MAX, 0x3399_925a)],
+    &[(10, 0xd18e_660e), (20, 0x1325_cf2a), (50, 0xd2ee_4e1a), (80, 0xda70_ff51), (100, 0x3c8c_9c4d), (120, 0xd929_5f46), (150, 0xcd17_325c), (180, 0x8b74_0ac6), (210, 0x66e1_48fc), (u32::MAX, 0x48b1_fb8e)],
+    &[(10, 0x9b54_4d1a), (20, 0x1a07_c0c0), (40, 0xa54b_b9bc), (70, 0x1a83_6c35), (90, 0x02e7_6eba), (120, 0x4581_2504), (120, 0xa040_2c4b), (120, 0x6818_4fc7), (150, 0x7d7b_b92f), (220, 0xcb0f_6c40), (u32::MAX, 0x60a9_fe4d)],
+    &[(10, 0x9e90_48b7), (20, 0x99ee_37c2), (30, 0x211d_c110), (40, 0xd313_ff30), (50, 0x0d38_1e3d), (70, 0x8109_8388), (90, 0x8243_9c6c), (120, 0xb42d_d4ed), (150, 0xcc0d_52ed), (180, 0x56aa_a948), (210, 0xf598_6728), (u32::MAX, 0x945d_3f24)],
+    &[(10, 0x9b54_4d1a), (20, 0xa978_e8bd), (30, 0x4785_03eb), (40, 0xbbd6_9a82), (60, 0x95d4_0374), (80, 0x3417_9c93), (100, 0xd29f_78de), (120, 0xded3_47ea), (140, 0x70a7_82e3), (160, 0x30da_b75b), (180, 0xda78_d2c3), (200, 0xd2bf_730c), (230, 0x6c95_946a), (u32::MAX, 0x13c0_dac6)],
+    &[(10, 0x37c9_322e), (20, 0xa16d_c167), (30, 0xe64f_135a), (40, 0x211d_c110), (50, 0x0795_cee2), (60, 0x2e60_9005), (80, 0xe1e5_5903), (100, 0xe1dc_d675), (120, 0xb42d_d4ed), (140, 0x8109_8388), (160, 0x2210_7c63), (180, 0x2bbb_4095), (200, 0x7dcc_bbbd), (240, 0xce7a_45a7), (u32::MAX, 0xe92f_32f9)],
+    &[(10, 0x4efd_5a0d), (20, 0xa72b_8ef7), (30, 0x6279_a09b), (40, 0xe12d_0ed3), (70, 0xdcde_20d2), (100, 0xd6c9_874d), (140, 0xf8ca_6ea7), (180, 0x89e9_1f24), (220, 0xe441_ea86), (285, 0x979c_0c9b), (u32::MAX, 0x5098_fcef)],
+    &[(10, 0x9b54_4d1a), (30, 0x36b7_9665), (50, 0xb3f2_6747), (80, 0x77d1_a57d), (120, 0x2814_0802), (150, 0xaa21_7f5c), (180, 0x488a_02e3), (230, 0x144c_fc55), (260, 0xcf5c_2c12), (u32::MAX, 0x7722_e11f)],
+    &[(10, 0xd484_c19b), (30, 0x2e73_26a2), (50, 0x940d_3d80), (70, 0x92a4_2d78), (90, 0xddc2_6573), (120, 0xdd2c_25c9), (150, 0xd0b9_1d0d), (170, 0xaf2c_3b15), (240, 0xcdef_775c), (u32::MAX, 0x6d9c_23dd)],
+    &[(10, 0x8a86_8681), (40, 0xe0b6_1e9c), (70, 0x34d7_4dc4), (100, 0x401e_bcd8), (130, 0x0368_6733), (160, 0x4218_1c2a), (190, 0x2bd3_3a93), (230, 0xaa98_a8ce), (u32::MAX, 0x3c74_4887)],
+    &[(10, 0x9b54_4d1a), (30, 0xd30f_cdc9), (60, 0xc9be_8bce), (90, 0xb78f_321b), (120, 0x8885_fd58), (150, 0xb5ee_85c7), (200, 0xc11a_f940), (250, 0x3eaa_f277), (u32::MAX, 0xd40a_eba4)],
+];
+
+/// The title of a level in a guild (fn126E), e.g. "Vagrant" for a Nomad below 10.
+pub fn title(d: &GameData, guild: usize, level: u32) -> &str {
+    TITLES.get(guild).and_then(|t| t.iter().find(|&&(below, _)| level < below)).map_or("", |&(_, id)| d.t(id))
+}
+
 /// Fighting, spell knowledge and thieving out of 100 (mdrhalGetIndexValue).
 pub fn index(c: &Character, d: &GameData, which: usize) -> i64 {
     let ab = |i| f64::from(c.ability(d, i));
