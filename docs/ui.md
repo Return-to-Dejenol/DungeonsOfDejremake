@@ -219,6 +219,52 @@ Taken while building; reviewed at play-test.
   spell level needed and the SP ("***" above 999), bold when castable now, and "No
   Spells Yet" for an empty class.
 
+- **Dungeon keys** (2026-12-09, as fn14CB): 1-4 target a living monster group (as
+  clicking its line), Shift with 1-0 uses buffer N, Shift with Left, Right or Down turns
+  then steps; in any play window A asks a character to join ("Your party is too full!"
+  first), S swaps two pack slots ("Swap Items", typed "12,17", "Item swap completed!"),
+  N shows the next member and Alt with 1-9 member N, Alt+S puts the member shown in
+  control, Alt+L asks it to leave, Z shows the resistance bar, G gives, C opens the
+  Spells tab at the typed spell box, E equips, U uses and I tells about the item picked,
+  D drops it (Defend in a fight), Shift with , and . turn the AutoMap a level down or
+  up. A text box loses the keys when another window comes to the front.
+- **Monster groups** (monShowMonsters, monShowCursor): each group keeps its own line and
+  number, "1. 3 Zombies" for a monster that comes 2-12 at a time, else "1. Zombie". The
+  cursor beside the targeted group shows the round's action: "+" fight, "[" defend, ">"
+  a spell, "•" none; a dead group's goes to the first group alive. Fight and attack spells go at
+  that group. The room line counts everyone in the room, the dead after a "+" ("[ 2+1 ]"),
+  "(You are Dead)" while dead; clicking it shows the Look tab. "Dungeon (Name)" while the
+  party has more than one member. The disarm odds are 1-3 "+" or "-" signs (a lone "*"
+  at 45-55) by the controlled character's thieving, then the sureness bullets. Open is
+  never greyed.
+- **Spell targets** (mdrcharCastSpell's frmInteract questions): healing, curing, the
+  buffs, Protection and the resistances (not their whole-party forms) ask "Cast on Who?"
+  among the members, heals with buttons 1-4 for the caster's companions ("Companion is
+  Dead!"); raising asks among the dead members and the bodies lying in the room, with
+  the dead companions' buttons; binding asks "Cast on Which Companion?" among the bound
+  ones, with the original's bind lines; Locate asks "Locate Who?" among the saved
+  characters and answers right and forward by the way the party faces, "is too far away
+  to locate." past 3 floors, "is in the city."; Fetch asks "Fetch Who?" among the bodies
+  in rock on this floor and brings one to the party ("Fetch of "X" was successful!").
+  Empty lists show the original's lines with OK greyed. The Option column quotes a
+  queued spell.
+- **Fights** (owner, 2026-12-09, as the original): the party may turn in a fight, walk out
+  of the monsters' room and take stairs or chutes during one; each hostile group gets
+  its free attack on the party leaving (balance.md "Leaving"). Within the room the fight
+  goes on. Nothing moves while the controlled character is paralysed.
+- **Party window**: Leave works in the dungeon out of a fight, refuses the leader, and
+  asks `Ask "X" to Leave?`; a double-click on a row is Switch To; an item or bank item
+  dropped on a row goes to that member ("You cannot give items or gold during combat!").
+  J with no room for companions says "Join - No room for more Companions!" and the offer
+  stands.
+- **Taken while building** (2026-12-09): in a fight a spell's target is asked when it is
+  made the round's action (the original asked as the round ran). The original's Cure
+  Paralysis cured the caster whatever was picked; it cures the one picked (a bug fixed).
+  A swap past the last item (the remake's pack closes up) takes the last slot. A body not
+  in the party is raised only out of a fight. Space stays the remake's Pause, so the
+  original's Space ("no action this round") has no key. The frmInteract lists still
+  can't take a typed name.
+
 ## Not done yet
 
 - The Look tab is sparse.
