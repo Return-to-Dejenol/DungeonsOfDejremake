@@ -102,6 +102,8 @@ enum Dialog {
     CompName(usize, usize),
     /// A character changed here and on another device: keep which?
     Clash,
+    /// frmCredits, from About's Credits... button.
+    Credits,
 }
 
 /// Which password is asked, and what was typed so far.
@@ -150,6 +152,10 @@ enum Deed {
     Kick(usize, usize),
     /// Clear the Messages window.
     ClearMessages,
+    /// "Exit Mordor?" (frmMain's QueryUnload).
+    Exit,
+    /// "Welcome to the morgue!": the dead character run is raised (mdrcharIsDead).
+    Morgue,
     /// Download and install a newer release.
     #[cfg(any(windows, target_os = "android"))]
     Update,
@@ -224,6 +230,17 @@ struct App {
     room: Option<((usize, i16), usize, usize)>,
     /// Where the party was when the AutoMap last followed it (Auto Change Lev).
     automap_at: game::Pos,
+    /// Exit was answered Yes: the window may close.
+    quitting: bool,
+    /// Print AutoMap (Alt+R) waits for the screenshot of the window, put here.
+    printing: bool,
+    shot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+    /// Minimized (frmMain's Form_Resize): music and the timers stop.
+    minimized: bool,
+    /// The loading window (frmWelcome) shows until then (input time).
+    splash: f64,
+    /// The Character List's lines while it is open.
+    char_list: Vec<String>,
 }
 
 /// Clean Guild Log (sub316B): only the last 50 entries stay; the rest may go to
@@ -358,6 +375,12 @@ impl App {
             automap_at: game::Pos::default(),
             page: None,
             played: None,
+            quitting: false,
+            printing: false,
+            shot: Default::default(),
+            minimized: false,
+            splash: 3.0,
+            char_list: Vec::new(),
         }
     }
 
@@ -441,38 +464,297 @@ impl App {
         self.persist();
     }
 
-    /// Starts play with a character, bringing its allies along when they can come.
-    fn start(&mut self, mut ch: Character, d: &GameData) {
+    /// Run (sub16CB, sub148A): play resumes where the character was saved, with its hits
+    /// and spell points, its windows where it left them; the party saved with it comes
+    /// back when each is still on its level and area, alive and not oppositely aligned
+    /// (mdrmulLoadParty's "AUTOLOAD PARTY:" lines). A dead character comes back dead
+    /// (mdrcharIsDead): in the morgue it is asked the raise; lying below, the morgue
+    /// window waits with "Wait for Rescue".
+    fn start(&mut self, desk: &mut Desk, mut ch: Character, d: &GameData) {
         ch.upgrade_map(d);
         self.automap_open = !self.opts.no_load_automap;
-        let allies = ch.allies.clone();
+        let (allies, windows) = (ch.allies.clone(), ch.windows.clone());
         let mut g = Game::new(ch);
         g.store = ddj_rules::store::Store::load(&saves(), d);
         g.hall = Hall::load(&saves(), today());
         g.hall.seed(d);
         g.library = Library::load(&saves(), today(), d, &mut g.party[0]);
-        for name in allies {
-            if let Ok(a) = load(&name)
-                && let Err(e) = g.add_ally(d, a)
-            {
-                g.log.push(e);
-            }
+        let alive = g.party[0].alive();
+        let area = |c: &Character| (c.pos.floor, d.floors.get(c.pos.floor.wrapping_sub(1)).map_or(0, |f| f.square(c.pos.x, c.pos.y).area));
+        let tag = d.t(0xa45b_9014);
+        for name in allies.iter().filter(|_| alive) {
+            let line = match load(name) {
+                Err(_) => format!("{}\"{name}\"{}", d.t(0x4145_7b45), d.t(0x0422_52f7)),
+                Ok(a) if area(&a) != area(&g.party[0]) => format!("{tag}\"{name}\"{}", d.t(0xd345_a4fa)),
+                Ok(a) if !a.alive() => format!("{tag}\"{name}\"{}", d.t(0x900e_9810)),
+                Ok(mut a) => {
+                    a.pos = g.party[0].pos;
+                    match g.add_ally(d, a) {
+                        Ok(()) => format!("{tag}\"{name}\"{}", d.t(0xd2c5_11ec)),
+                        Err(e) => format!("{tag}{e}"),
+                    }
+                }
+            };
+            g.log.push(line);
         }
-        g.party[0].allies = g.party[1..].iter().map(|m| m.name.clone()).collect();
-        if let Ok(t) = load_tuning() {
-            // Loading a game starts everyone in the city, rested (the dungeon repopulates).
-            for m in g.party.iter_mut().filter(|m| m.alive()) {
-                m.pos = game::Pos::default();
-                m.hp = m.max_hp;
-                m.sp = m.max_sp(d, &t);
-            }
+        if alive {
+            g.party[0].allies = g.party[1..].iter().map(|m| m.name.clone()).collect();
         }
+        let c = &mut g.party[0];
+        let (dead, morgue, rocked) = (!c.alive(), c.life == game::Life::InMorgue, c.rocked);
+        if dead {
+            c.pos = game::Pos::default();
+        }
+        if dead && !morgue {
+            g.log.push(d.t(if rocked { 0x20be_11b5 } else { 0x3cd6_ab5e }).into());
+        } else if morgue && rocked {
+            self.boxes.push((d.t(0xad54_2324).into(), d.t(0x4e97_aa0d).into()));
+        } else if morgue {
+            // "A small fee of N is required..."; the guild pays for a character of level 5
+            // or under who can't (its question then), "Do you wish to pay?" above that.
+            let c = &g.party[0];
+            let cost = g.raise_cost(0);
+            let low = c.levels.iter().max().copied().unwrap_or(0) <= 5;
+            let mut q = format!("{}{}{}", d.t(0x81e8_9010), stats::commas(cost), d.t(0x81ec_aee1));
+            if low && c.gold + c.bank < cost {
+                q = format!("{q}
+{}
+{}", d.t(0x15ee_90dd), d.t(0x25f9_fffa));
+            } else if !low {
+                q = format!("{q}
+{}", d.t(0x954a_4cca));
+            }
+            q = format!("{q}
+{} {}{}", d.t(0x5e6a_ffe3), g.raise_chance(0), d.t(0x01b9_648a));
+            self.dialog = Some(Dialog::Confirm(q, Deed::Morgue));
+        }
+        let floor = g.party[0].pos.floor;
         self.game = Some(g);
         self.heard = 0;
         (self.played, self.page) = (None, None);
         self.sel = 0;
-        self.building = None;
-        self.screen = Screen::Town;
+        self.building = dead.then_some("frmCityMorgue");
+        self.screen = if floor > 0 { Screen::Dungeon } else { Screen::Town };
+        self.automap_floor = floor;
+        // The record's window table (sub0802): the play windows where this character
+        // left them, the rest as arranged.
+        if !desk.shell && desk.layout.is_none() {
+            desk.arranged = None;
+            stats::arrange(desk);
+            for (f, x, y) in windows {
+                desk.pos.insert(f, egui::pos2(x, y));
+            }
+        }
+    }
+
+    /// Monsters about (fn0EEF): what Exit and Q refuse, unless in the city or dead.
+    fn monsters_about(&self) -> bool {
+        self.game.as_ref().is_some_and(|g| g.pos().floor > 0 && g.party[self.sel.min(g.party.len() - 1)].alive() && g.fight.as_ref().is_some_and(|f| f.alive().next().is_some()))
+    }
+
+    /// "Exit Mordor?" (frmMain's QueryUnload), for the menu's Exit and the window's close
+    /// box; refused with monsters about.
+    fn ask_exit(&mut self, d: &GameData) {
+        if self.monsters_about() {
+            self.say(d.t(0x17ef_8df8));
+        } else if self.dialog.is_none() {
+            self.dialog = Some(Dialog::Confirm(d.t(0x77bd_a689).into(), Deed::Exit));
+        }
+    }
+
+    /// Yes to Exit: the game is saved (sub165F) and the window closes.
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.persist();
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// fn14CB's keys beside the dungeon's (dungeon.rs `keys`): F2-F10 and Ctrl with a
+    /// letter (fn1589) pick the character window's tabs (F2 Look, F3 Stats, F4 Resist.,
+    /// F6 Char, F7 Guild, F9 Buffers; Ctrl+S R C G L B M) and Objects & Spells' (Ctrl+I P
+    /// O); F5 is the experience report, F8 the AutoMap, F10 the Control Panel; Shift+F6
+    /// writes CHARSTAT.TXT; Q asks "Exit to Main Menu?"; Alt+R prints the AutoMap, Alt+O
+    /// opens Party Options; Esc, when no Cancel button took it, brings the city or the
+    /// dungeon to the front.
+    fn fkeys(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData, t: &Tuning) {
+        if self.dialog.is_some() || self.game.is_none() || desk.shell && desk.focus.is_some() {
+            return;
+        }
+        let key = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
+        let (shift, ctrl, alt) = ctx.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.alt));
+        let tab = |desk: &mut Desk, form: &str, k: &str, n: usize| {
+            desk.state(form, k).tab = n;
+            desk.active = Some(form.into());
+        };
+        const F: &str = "frmCharStat1";
+        if ctrl {
+            let keys = [(egui::Key::S, 0), (egui::Key::R, 1), (egui::Key::C, 2), (egui::Key::G, 3), (egui::Key::L, 4), (egui::Key::B, 5), (egui::Key::M, 6)];
+            if let Some(&(_, n)) = keys.iter().find(|x| key(x.0)) {
+                tab(desk, F, "tabStatTab", n);
+            }
+            if let Some(n) = [egui::Key::I, egui::Key::P, egui::Key::O].iter().position(|&k| key(k)) {
+                tab(desk, "frmCharStat3", "tabItemTab", n);
+            }
+            return;
+        }
+        for (k, n) in [(egui::Key::F2, 4), (egui::Key::F3, 0), (egui::Key::F6, 2), (egui::Key::F7, 3), (egui::Key::F9, 5)] {
+            if key(k) {
+                tab(desk, F, "tabStatTab", n);
+            }
+        }
+        if key(egui::Key::F4) && !alt {
+            tab(desk, F, "tabStatTab", 1);
+        }
+        if key(egui::Key::F6) && shift {
+            self.charstat(d, t);
+        }
+        if key(egui::Key::F5) {
+            self.experience_report(d, t);
+        }
+        if key(egui::Key::F8) {
+            self.automap_open = true;
+            desk.active = Some("frmAutoMap".into());
+        }
+        if key(egui::Key::F10) {
+            self.dialog = Some(Dialog::Panel);
+        }
+        let typing = desk.focus.is_some() || ctx.egui_wants_keyboard_input();
+        if alt && key(egui::Key::R) {
+            self.print_automap(ctx, d);
+        } else if alt && key(egui::Key::O) {
+            if self.monsters_about() {
+                self.say(d.t(0xaccd_12ef));
+            } else {
+                self.dialog = Some(Dialog::Macros(self.sel.min(self.game.as_ref().map_or(1, |g| g.party.len()) - 1)));
+            }
+        } else if key(egui::Key::Q) && !alt && !typing {
+            if self.monsters_about() {
+                self.say(d.t(0x17ef_8df8));
+            } else {
+                self.dialog = Some(Dialog::Confirm(d.t(0xa361_245f).into(), Deed::Leave));
+            }
+        }
+        if key(egui::Key::Escape) && !desk.hot_used {
+            desk.active = Some(if self.screen == Screen::Dungeon { "frmDungeonMain" } else { "frmCityMain" }.into());
+        }
+    }
+
+    /// Shift+F6: CHARSTAT.TXT beside the saves gets the character shown (sub151C case 6
+    /// writing as it prints the Char tab), and the Char tab comes up.
+    fn charstat(&mut self, d: &GameData, t: &Tuning) {
+        let Some(g) = self.game.as_mut() else { return };
+        let c = &g.party[self.sel.min(g.party.len() - 1)];
+        let text = stats::charstat(c, d, t);
+        g.log.push(d.t(0xc9ad_1a2c).into());
+        let path = saves().join("CHARSTAT.TXT");
+        let old = fs::read(&path).unwrap_or_default();
+        let _ = fs::write(&path, [old, text.into_bytes()].concat());
+        g.log.push(d.t(0xb645_60eb).into());
+    }
+
+    /// Print AutoMap (Alt+R, frmPrint): with no printer, the AutoMap window as it shows
+    /// is written to AUTOMAP<level>.BMP beside the saves, a picture the player can print.
+    /// Not in a hostile fight, and only with the AutoMap open.
+    fn print_automap(&mut self, ctx: &egui::Context, d: &GameData) {
+        let Some(g) = self.game.as_ref() else { return };
+        let msg = if g.fight.as_ref().is_some_and(|f| !f.peaceful && f.alive().next().is_some()) {
+            0x4c7d_e294
+        } else if self.screen != Screen::Dungeon || !self.automap_open {
+            0x95a9_51c6
+        } else {
+            self.printing = true;
+            let (slot, c) = (self.shot.clone(), ctx.clone());
+            ctx.request_screenshot(move |img| {
+                if let Ok(mut s) = slot.lock() {
+                    *s = Some(img);
+                }
+                c.request_repaint();
+            });
+            0x79a4_347a
+        };
+        self.say(d.t(msg));
+    }
+
+    /// The screenshot Print AutoMap asked for: the AutoMap window cut out of it and saved
+    /// as a 24-bit BMP ("Unable to print the form" when it can't be).
+    fn printed(&mut self, desk: &Desk, ctx: &egui::Context, d: &GameData) {
+        let Some(shot) = self.shot.lock().ok().and_then(|mut s| s.take()) else { return };
+        self.printing = false;
+        let ppp = ctx.pixels_per_point();
+        let at = desk.pos.get("frmAutoMap").copied().unwrap_or_default();
+        let r = desk.to_screen(egui::Rect::from_min_size(at, desk.outer("frmAutoMap")));
+        let [w, h] = shot.size;
+        let (x0, y0) = ((r.left() * ppp).max(0.0) as usize, (r.top() * ppp).max(0.0) as usize);
+        let (x1, y1) = (((r.right() * ppp) as usize).min(w), ((r.bottom() * ppp) as usize).min(h));
+        let floor = self.automap_floor.max(1);
+        let path = saves().join(format!("AUTOMAP{floor}.BMP"));
+        let ok = x1 > x0 && y1 > y0 && {
+            let (bw, bh) = (x1 - x0, y1 - y0);
+            let row = (bw * 3).div_ceil(4) * 4;
+            let size = 54 + row * bh;
+            let mut b = Vec::with_capacity(size);
+            b.extend(b"BM");
+            for n in [size as u32, 0, 54, 40, bw as u32, bh as u32] {
+                b.extend(n.to_le_bytes());
+            }
+            b.extend(1u16.to_le_bytes());
+            b.extend(24u16.to_le_bytes());
+            b.extend([0u8; 24]);
+            for y in (y0..y1).rev() {
+                let start = b.len();
+                for x in x0..x1 {
+                    let p = shot.pixels[y * w + x];
+                    b.extend([p.b(), p.g(), p.r()]);
+                }
+                b.resize(start + row, 0);
+            }
+            fs::write(&path, b).is_ok()
+        };
+        self.say(if ok { format!("Saved as {}", path.display()) } else { d.t(0x502e_2f2b).into() });
+    }
+
+    /// The loading window (frmWelcome, sub1703): "Limited " for the shareware, "Version
+    /// 1.1 (7/6/95)", the copyright and what is loading, kept up 3 seconds (Form_Unload).
+    fn welcome(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData) {
+        let now = ctx.input(|i| i.time);
+        let limited = if d.floors.len() < 15 { d.t(0xfba1_0dff) } else { "" };
+        let mut v = View::default();
+        v.text("lblVersion", format!("{limited}{}{}{}{}{}", d.t(0xc206_7335), d.t(0xec42_1d85), d.t(0xa9c5_a5f5), d.t(0x6141_da02), d.t(0x2c0c_9a84)));
+        v.text("lblInfo", d.t(0x8be9_5d37)).text("lblLoading", d.t(if now < 1.5 { 0x49eb_b4b2 } else { 0xa98b_e943 }));
+        desk.window(ctx, "frmWelcome", v, true);
+        ctx.request_repaint_after_secs(0.25);
+    }
+
+    /// frmCredits (Form_Load): "Mordor 1.1 Credits", the makers' and testers' names;
+    /// every 2 seconds (timAnimate) the next name list lights green with a sound effect.
+    fn credits(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData) -> bool {
+        const MUSIC: [u32; 2] = [0x4e04_ffa8, 0x37fa_1eda];
+        const ART: [u32; 3] = [0xf464_0231, 0xf55c_1019, 0xd004_54bf];
+        const TESTERS: [u32; 24] = [0xd14f_a5b9, 0x5f02_df6a, 0xe464_bcec, 0x0f47_4b59, 0x4f89_f5c3, 0x9c86_8f5b, 0x8900_2cd3, 0x0b78_02d8, 0xbe64_746d, 0x79d3_873e, 0x7667_a5da, 0x2c86_9da3, 0x9174_76dc, 0x12c9_be33, 0xec8d_8789, 0x3d30_02eb, 0x213a_9cd0, 0x1e4b_a5e0, 0x0884_bbb3, 0xb02d_b1a1, 0x3b3e_a367, 0xe9e6_5768, 0x0250_29d3, 0xa7e5_265c];
+        const TESTERS2: [u32; 7] = [0xbd59_a5d3, 0x0559_dfcc, 0xaed4_c379, 0x1b29_8c36, 0xc4ad_1666, 0xe490_c52a, 0xc426_c94c];
+        const THANKS: [u32; 7] = [0xa7e5_265c, 0x2cf2_afb5, 0x0884_bbb3, 0xbe64_746d, 0xc7f5_18f9, 0x0159_fb8f, 0x3d30_02eb];
+        const HELP: [u32; 3] = [0xf37c_1751, 0xd4c8_c313, 0x6816_5245];
+        let lines = |ids: &[u32]| ids.iter().map(|&k| d.t(k)).collect::<Vec<_>>().join("\n");
+        // The labels the timer lights (Tag "C"), the collection's order backwards.
+        const LIT: [&str; 7] = ["lblLabel(2)", "lblMusic", "lblArt", "lblTesters(0)", "lblThanks", "lblHelp", "lblTesters(1)"];
+        let now = ctx.input(|i| i.time);
+        let st = desk.state("frmCredits", "timAnimate");
+        if st.text.parse::<f64>().map_or(true, |t| now - t >= 2.0) {
+            st.text = now.to_string();
+            st.top = (st.top + 1) % LIT.len();
+            if let Some(a) = &self.audio {
+                a.effect(&ddj_extract::data_dir(), (now * 1000.0) as u8 % 71);
+            }
+        }
+        let lit = LIT[st.top];
+        ctx.request_repaint_after_secs(0.5);
+        let mut v = View::default();
+        v.caption = Some(format!("{}{}{}", d.t(0xc72e_c4d6), d.t(0xec42_1d85), d.t(0xb577_9897)));
+        v.text("lblLabel(2)", d.t(0xf37c_1751)).text("lblMusic", lines(&MUSIC[..])).text("lblArt", lines(&ART[..])).text("lblTesters(0)", lines(&TESTERS[..])).text("lblTesters(1)", lines(&TESTERS2[..]));
+        v.text("lblThanks", format!("{}\n\n{}", lines(&THANKS[..]), d.t(0x9e31_73d1))).text("lblHelp", lines(&HELP[..]));
+        v.fore(lit, Color32::from_rgb(0, 128, 0));
+        let ev = desk.window(ctx, "frmCredits", v, true);
+        ev.click("cmdOK") || ev.closed
     }
 
     /// The main window's title and toolbar: the original's tool buttons, gold and
@@ -482,11 +764,12 @@ impl App {
         let title = format!("Mordor 1.1{}", if d.floors.len() < 15 { d.t(0xd92c_9a48) } else { "" });
         let mut v = View::default();
         // The toolbar: hidden in design, shown across the top while playing, with the
-        // party's gold and the experience still needed at its right.
+        // character's gold (purse and bank, sub1617) and the experience still needed at
+        // its right.
         v.show("picToolbar", self.game.is_some() && !self.opts.no_toolbar).rect("picToolbar", [0, 0, desk.screen.x as i32, 32]).show("mciMusic", false).show("picPalette", false);
         if let Some(g) = &self.game {
             let c = &g.party[self.sel.min(g.party.len() - 1)];
-            let gold: u64 = g.party.iter().map(|m| m.gold).sum();
+            let gold = c.gold + c.bank;
             let need = c.xp_needed(d, t).saturating_sub(c.xp[c.guild]);
             let (lg, le) = (desk.rect("frmMain", "lblGold"), desk.rect("frmMain", "lblExperience"));
             let right = desk.screen.x as i32 - 4;
@@ -528,9 +811,10 @@ impl App {
         }
         let ev = desk.main(ui, &title, v);
         match ev.index("cmdTool") {
-            // The HelpLesson; F5: Objects & Spells; F8: the AutoMap; 'A': add a character; F10: options.
+            // The HelpLesson; F5: the experience report; F8: the AutoMap; 'A': add a
+            // character; F10: options.
             Some(0) => self.help(desk, "main", None),
-            Some(1) => desk.active = Some("frmCharStat3".into()),
+            Some(1) => self.experience_report(d, t),
             Some(2) => {
                 self.automap_open = true;
                 desk.active = Some("frmAutoMap".into());
@@ -577,13 +861,30 @@ impl App {
         let at = desk.client.center() - outer / 2.0;
         desk.pos.entry("frmMenu".into()).or_insert(at);
         let ev = desk.window(ctx, "frmMenu", v, false);
-        if self.screen != Screen::Menu || self.dialog.is_some() {
+        if self.screen != Screen::Menu || self.dialog.is_some() || ctx.input(|i| i.time) < self.splash {
+            return;
+        }
+        // The first time (frmMenu's Form_Load, MORDOR.INI's NotFirstTime): Welcome!
+        if !self.opts.not_first_time {
+            self.opts.not_first_time = true;
+            self.opts.save();
+            let p = |a: u32, b: u32| format!("{}{}", d.t(a), d.t(b));
+            let text = format!("{}{}{}
+
+{}
+
+{}
+
+{}
+
+{}", d.t(0x863a_8101), d.t(0xec42_1d85), d.t(0x240c_8dec), p(0xec5b_c489, 0x8e7b_7421), p(0x9133_ff1a, 0xde21_999c), p(0xb925_9489, 0x6c96_3f17), d.t(0x84e8_dd9b));
+            self.dialog = Some(Dialog::Msg(d.t(0x13cb_3336).into(), text));
             return;
         }
         match ev.index("cmdCommand") {
             Some(0) => match self.loaded.clone() {
                 Some(name) => match load(&name) {
-                    Ok(ch) => self.start(ch, d),
+                    Ok(ch) => self.start(desk, ch, d),
                     Err(e) => self.say(format!("Could not load {name}: {e}")),
                 },
                 None => {
@@ -609,28 +910,42 @@ impl App {
             Some(5) => self.dialog = self.loaded.clone().map(Dialog::Delete),
             Some(6) => self.dialog = Some(Dialog::Options),
             Some(8) => self.dialog = Some(Dialog::About),
-            Some(2) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some(2) => self.dialog = Some(Dialog::Confirm(d.t(0x77bd_a689).into(), Deed::Exit)),
             _ => {}
         }
     }
 
-    /// The Character List (frmCharList).
-    fn list(&mut self, desk: &mut Desk, ctx: &egui::Context) {
-        let names = game::saved(&saves());
+    /// The Character List (frmCharList's Form_Load): "Name (Level N Guild)", " [DEAD]"
+    /// after the dead, "<NONE>" when there are none.
+    fn list(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData) {
+        if self.char_list.is_empty() {
+            let names = game::saved(&saves());
+            self.char_list = names.iter().map(|n| match load(n) {
+                Ok(c) => {
+                    let dead = if c.alive() { String::new() } else { format!("{}{}{}", d.t(0x76c5_55ac), d.t(if c.rocked { 0xba47_96d4 } else { 0x1cc0_5547 }).to_uppercase(), d.t(0xd80c_1648)) };
+                    format!("{n}{}{} {}){dead}", d.t(0xc240_8237), c.levels[c.guild], d.guilds[c.guild].name)
+                }
+                Err(_) => n.clone(),
+            }).collect();
+        }
+        let n = self.char_list.len();
         let mut v = View::default();
-        v.items("lstCharacters", names.clone()).text("lblNumber", names.len().to_string());
+        v.items("lstCharacters", if n == 0 { vec![d.t(0x6be7_3a79).into()] } else { self.char_list.clone() }).text("lblNumber", n.to_string());
         let ev = desk.window(ctx, "frmCharList", v, true);
         if ev.click("cmdExit") || ev.closed {
             self.screen = Screen::Menu;
+            self.char_list.clear();
         }
     }
 
     /// "Load which character?": the original's Pickup Character window.
     fn load_dialog(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData) -> bool {
         let names = game::saved(&saves());
-        // The first character comes up chosen, as in the original.
+        // The first character comes up chosen, as in the original (a typed name picks its own).
         let st = desk.state("frmInteract", "cmbCharacter");
-        st.sel = st.sel.filter(|&i| i < names.len()).or((!names.is_empty()).then_some(0));
+        if st.text.is_empty() {
+            st.sel = st.sel.filter(|&i| i < names.len()).or((!names.is_empty()).then_some(0));
+        }
         let mut v = View::default();
         v.caption = Some(d.t(0xfbee_e2ea).into());
         v.text("lblQuestion", d.t(0x2df5_bd1c)).show("txtQuestion", false).show("cmbCharacter", true).items("cmbCharacter", names.clone());
@@ -1174,6 +1489,15 @@ impl App {
                 let ev = desk.window(ctx, "dlgMsg", v, true);
                 if ev.click("cmdOK") {
                     let _ = fs::remove(saves().join(format!("{name}.json")));
+                    // The guilds it led get their original Guildmasters back (sub0565).
+                    let mut h = Hall::load(&saves(), today());
+                    let led: Vec<usize> = h.guildmasters.iter().filter(|(_, r)| r.name == name).map(|(&g, _)| g).collect();
+                    for g in led {
+                        h.guildmasters.remove(&g);
+                        let line = format!("\"{}\"{}", h.guildmaster(d, g).0, d.t(0x91cd_1e99));
+                        h.note(g, line);
+                    }
+                    let _ = h.save(&saves());
                     self.sync.changed();
                     self.loaded = None;
                     self.boxes.push((d.t(0x7c11_a13d).into(), d.t(0xedbd_5b0e).into()));
@@ -1201,6 +1525,8 @@ impl App {
                     Deed::Forfeit(_) => Some(0x6a45_dbf2),
                     Deed::Kick(..) => Some(0xd4e5_c735),
                     Deed::ClearMessages => Some(0xedac_2d1a),
+                    Deed::Exit => Some(0x7983_6105),
+                    Deed::Morgue => Some(0x6314_b6b3),
                     #[cfg(any(windows, target_os = "android"))]
                     Deed::Update => None,
                 };
@@ -1212,11 +1538,15 @@ impl App {
                 if ev.click("cmdOK") && deed == Deed::Leave {
                     self.leave_city();
                 }
+                if ev.click("cmdOK") && deed == Deed::Exit {
+                    self.quit(ctx);
+                }
                 if ev.click("cmdOK")
                     && let Some(g) = self.game.as_mut()
                 {
                     match deed {
-                        Deed::Points | Deed::Leave => {}
+                        Deed::Points | Deed::Leave | Deed::Exit => {}
+                        Deed::Morgue => g.raise(d, 0),
                         Deed::Dismiss(i) => {
                             if let Some(c) = g.dismiss(i) {
                                 let _ = c.save(&saves());
@@ -1227,9 +1557,17 @@ impl App {
                         Deed::CleanLogText(_) => clean_log(g, d, true),
                         Deed::Raise(i) => g.raise(d, i),
                         Deed::Rescue(i, at) => g.rescue(d, i, at),
-                        Deed::Drop(i, slot) => {
-                            g.party[i].items.remove(slot);
+                        // A cursed item worn is refused once asked (cmdCommand_Click).
+                        Deed::Drop(i, slot) if slot < g.party[i].items.len() => {
+                            let h = &g.party[i].items[slot];
+                            if h.equipped && ddj_rules::magic::cursed(d, h, g.party[i].alignment) {
+                                let line = format!("{}{}. {}{}", d.t(0x8d15_b95b), slot + 1, ddj_rules::magic::item_name(d, h), d.t(0x3ddd_f38a));
+                                g.log.push(line);
+                            } else {
+                                g.party[i].items.remove(slot);
+                            }
                         }
+                        Deed::Drop(..) => {}
                         // Let go, unless it turns on the party (cmdCompanion_Click).
                         Deed::Kick(i, k) => {
                             if !g.turn_companion(d, i, k, false) && k < g.party[i].companions.len() {
@@ -1299,10 +1637,17 @@ impl App {
                 }
                 ev.click("cmdOK") || ev.click("cmdNo") || ev.closed
             }
+            // "Version 1.1 (Last Edited 7/6/95)" (Form_Load); Credits... opens its window.
             Dialog::About => {
-                let ev = desk.window(ctx, "frmAbout", View::default(), true);
+                let mut v = View::default();
+                v.text("lblVersion", format!("{}{}{}{}{}", d.t(0xc206_7335), d.t(0xec42_1d85), d.t(0x7e0e_3602), d.t(0x6141_da02), d.t(0x2c0c_9a84)));
+                let ev = desk.window(ctx, "frmAbout", v, true);
+                if ev.click("cmdCredits") {
+                    self.dialog = Some(Dialog::Credits);
+                }
                 ev.click("cmdOK") || ev.closed
             }
+            Dialog::Credits => self.credits(desk, ctx, d),
             Dialog::Hall => hall(desk, ctx, d),
             Dialog::Options => self.options(desk, ctx),
             Dialog::Panel => self.panel(desk, ctx, d),
@@ -1731,6 +2076,15 @@ impl App {
         if let Some(b) = self.building {
             self.building(desk, ctx, d, t, b);
         }
+        self.fkeys(desk, ctx, d, t);
+        // The window table kept with the character (sub0802's counterpart on unloading).
+        if !desk.shell
+            && desk.layout.is_none()
+            && let Some(g) = self.game.as_mut()
+        {
+            const PLAY: [&str; 7] = ["frmCharStat1", "frmCityMain", "frmDungeonMain", "frmCharStat3", "frmCharStat4", "frmParty", "frmAutoMap"];
+            g.party[0].windows = PLAY.iter().filter_map(|&f| desk.pos.get(f).map(|p| (f.to_string(), p.x, p.y))).collect();
+        }
         if desk.shell {
             let mut v = View::default();
             v.tab_height("tabShell", 26.0);
@@ -1759,6 +2113,7 @@ fn add_windows(desk: &mut Desk) {
     }
     desk.synth("dlgMsg", "Mordor", 300, 96, &[("Label", "lblText", None, [12, 10, 276, 48], ""), ("CommandButton", "cmdOK", None, [108, 66, 84, 22], "OK"), ("CommandButton", "cmdNo", None, [198, 66, 84, 22], "&No")]);
     desk.hide_by_default("dlgMsg", "cmdNo");
+    desk.prop("dlgMsg", "cmdOK", "Default", 1);
     desk.synth(
         "dlgImport",
         "Import Game",
@@ -1847,6 +2202,7 @@ impl eframe::App for App {
             self.desk = Desk::new(&ctx, &dir);
             if let Some(desk) = self.desk.as_mut() {
                 add_windows(desk);
+                desk.combo_words = [data.t(0x48c1_8221).into(), data.t(0x5d0f_f502).into()];
             }
         }
         let Some(mut desk) = self.desk.take() else {
@@ -1865,6 +2221,29 @@ impl eframe::App for App {
             }
             desk.begin(ui.max_rect(), &layouts);
             self.main_window(&mut desk, ui, &data, &tuning);
+            // The window's close box asks too (QueryUnload).
+            if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.ask_exit(&data);
+            }
+            if self.printing {
+                self.printed(&desk, &ctx, &data);
+            }
+            // Minimized (Form_Resize): the music stops, sound effects and the fight and
+            // ailment timers wait until it is restored.
+            let min = ctx.input(|i| i.viewport().minimized == Some(true));
+            if min != self.minimized {
+                self.minimized = min;
+                self.paused = min;
+                match self.audio.as_mut() {
+                    Some(a) if min => a.apply(false, false, self.opts.sound_canvas, 0.0, 0.0),
+                    _ => self.apply_audio(),
+                }
+            }
+            // The loading window (frmWelcome) for its 3 seconds.
+            if ctx.input(|i| i.time) < self.splash && self.screen == Screen::Menu {
+                self.welcome(&mut desk, &ctx, &data);
+            }
             match self.screen {
                 Screen::Menu => self.menu(&mut desk, &ctx, &data),
                 Screen::Create => {
@@ -1873,7 +2252,7 @@ impl eframe::App for App {
                 }
                 Screen::List => {
                     self.menu(&mut desk, &ctx, &data);
-                    self.list(&mut desk, &ctx);
+                    self.list(&mut desk, &ctx, &data);
                 }
                 Screen::Town | Screen::Dungeon => self.play(&mut desk, &ctx, &data, &tuning),
             }

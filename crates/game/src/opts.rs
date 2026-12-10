@@ -28,6 +28,8 @@ pub struct Opts {
     pub fx_volume: usize,
     /// The Control Panel's Preload Char.: the character loaded at start-up.
     pub preload: Option<String>,
+    /// NotFirstTime: the Welcome! box was shown.
+    pub not_first_time: bool,
 }
 
 impl Default for Opts {
@@ -48,6 +50,7 @@ impl Default for Opts {
             music_volume: LOUD,
             fx_volume: LOUD,
             preload: None,
+            not_first_time: false,
         }
     }
 }

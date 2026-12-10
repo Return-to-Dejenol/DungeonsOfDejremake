@@ -235,6 +235,9 @@ pub struct Character {
     pub play_secs: f64,
     #[serde(default)]
     pub created: String,
+    /// Where the play windows were (the record's window table, @2429): form, left, top.
+    #[serde(default)]
+    pub windows: Vec<(String, f32, f32)>,
     /// Combat rules for when this character is AI-controlled, first match wins.
     #[serde(default)]
     pub macros: Vec<Rule>,
@@ -364,6 +367,7 @@ impl Character {
             item_quests: 0,
             play_secs: 0.0,
             created: String::new(),
+            windows: Vec::new(),
             macros: ai::preset(ai::Role::Fighter, |_| None),
             companions: Vec::new(),
             allies: Vec::new(),
@@ -525,6 +529,11 @@ impl Character {
 
     /// Attack and defense as the Char tab splits them (sub151C): the best guild's with
     /// the base 10, the stats' (and Protection's), and the worn items'.
+    /// A guild's own attack and defense at the character's level there (@1678 @16, @20).
+    pub fn guild_ad_of(&self, data: &GameData, g: usize) -> [f64; 2] {
+        guild_ad(data, g, self.levels[g])
+    }
+
     pub fn ad_parts(&self, data: &GameData, t: &Tuning) -> [(i32, i32); 3] {
         let (a, d) = self.att_def(data, t);
         let guild = |k: usize| 10 + self.guild_best(|g, l| guild_ad(data, g, l)[k]) as i32;
@@ -1309,17 +1318,38 @@ impl Game {
             return self.boxes.push((0x9fa0_af51, format!("{name}{}", d.t(0xcf0a_d86e))));
         }
         let mut h = self.party[from].items.remove(s);
-        // The receiver may know it better.
+        // The receiver may know it better, and the Library records it (sub0730).
         if h.id != 0 {
             let knows = crate::treasure::identifies(&self.party[to], d, h.item);
             if knows < h.id {
                 h.id = knows;
                 let line = format!("{name}{}{}", d.t(0x6282_def3), crate::magic::item_name(d, &h));
                 self.say(line);
+                self.record_item(h.item, Some(to), knows, None);
             }
         }
         self.party[to].items.push(h);
         self.say(format!("{}{name}{}", d.t(0xc704_ffd3), d.t(0x4eb7_5ebb)));
+    }
+
+    /// The item member i just took from the bank (its last pack slot), known better now
+    /// (lblItem_DragDrop, fn129A): identified further, told, and recorded in the Library.
+    pub fn retrieved(&mut self, d: &GameData, i: usize) {
+        let Some(s) = self.party[i].items.len().checked_sub(1) else { return };
+        let h = &self.party[i].items[s];
+        let knows = crate::treasure::identifies(&self.party[i], d, h.item);
+        if h.id != 0 && knows < h.id {
+            let item = h.item;
+            self.party[i].items[s].id = knows;
+            let line = format!("{}{}", d.t(0xa7ab_8f73), crate::magic::item_name(d, &self.party[i].items[s]));
+            self.say(line);
+            self.record_item(item, Some(i), knows, None);
+        }
+    }
+
+    /// The morgue's chance of raising member i (fn13D7(-1, -1)), in percent.
+    pub fn raise_chance(&self, i: usize) -> i32 {
+        raise_odds(&self.party[i], 1)
     }
 
     pub fn dismiss(&mut self, i: usize) -> Option<Character> {
@@ -2929,6 +2959,16 @@ mod tests {
         let knows = crate::treasure::identifies(&g.party[0], &d, sword);
         assert_eq!(g.reidentify(&d, 0).len(), usize::from(knows < 3));
         assert_eq!(g.party[0].items.last().map(|h| h.id), Some(knows));
+        // An item taken from the bank that its holder knows better is identified further
+        // and recorded in the Library (lblItem_DragDrop).
+        g.party[0].vault.push(Held { id: 3, ..magic::new_held(&d, sword, false) });
+        g.library.items.remove(&sword);
+        g.party[0].unstash(&d, 0).unwrap();
+        g.retrieved(&d, 0);
+        assert_eq!(g.party[0].items.last().map(|h| h.id), Some(knows));
+        assert_eq!(g.library.items.contains_key(&sword), knows < 3);
+        // The morgue's chance (fn13D7): 35 x CON / 4.5 + 10, at least 10.
+        assert_eq!(g.raise_chance(0), raise_odds(&g.party[0], 1));
     }
 
     /// cmdMake_Click's quests (CInt(L / 25) as the level found, forfeit when pinned) and
