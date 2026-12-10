@@ -14,9 +14,9 @@ use crate::{
 const FILE: &str = "library.json";
 /// Text ids of the original's size names (gv05BC), monster abilities (gv08DC), special
 /// attacks (gv090E), spell classes (gv07B0) and item abilities (gv0684).
-const SIZES: [u32; 6] = [0xa0be_dc12, 0x4880_662c, 0x58de_2772, 0xb8d1_6159, 0x5a72_6c9b, 0xe7ba_f382];
-const ABILITIES: [u32; 6] = [0x0ded_9363, 0xbab3_1830, 0x0b4a_af81, 0x5556_12c3, 0x841c_2672, 0x8c97_6c93];
-const ATTACKS: [u32; 14] = [
+pub const SIZES: [u32; 6] = [0xa0be_dc12, 0x4880_662c, 0x58de_2772, 0xb8d1_6159, 0x5a72_6c9b, 0xe7ba_f382];
+pub const ABILITIES: [u32; 6] = [0x0ded_9363, 0xbab3_1830, 0x0b4a_af81, 0x5556_12c3, 0x841c_2672, 0x8c97_6c93];
+pub const ATTACKS: [u32; 14] = [
     0xbc3e_60d1, 0xb31a_5d05, 0xedff_205d, 0x31ea_4166, 0x37a1_a174, 0xd532_cfc8, 0xef8c_9490, 0x8610_3bb9, 0x6dd4_ca9a, 0x8ecb_e13c, 0xf31c_697d, 0xfde2_0b3a, 0x31f4_faf8, 0xb540_7a00,
 ];
 /// The spell classes' names (gv07B0).

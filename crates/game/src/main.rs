@@ -10,7 +10,7 @@ use ddj_rules::{
     game::{self, Character, Game},
     hall::Hall,
     library::{Library, day},
-    mdr::GameData,
+    mdr::{GameData, Words},
 };
 use eframe::egui::{self, Color32};
 
@@ -98,6 +98,8 @@ enum Dialog {
     Swap,
     /// Cloud saves: the server and the sync code.
     Sync,
+    /// "New Name?" for a member's companion (member, slot).
+    CompName(usize, usize),
     /// A character changed here and on another device: keep which?
     Clash,
 }
@@ -144,6 +146,10 @@ enum Deed {
     Points,
     /// Ask a party member to leave (sub1547).
     Dismiss(usize),
+    /// Kick out a member's companion (member, slot).
+    Kick(usize, usize),
+    /// Clear the Messages window.
+    ClearMessages,
     /// Download and install a newer release.
     #[cfg(any(windows, target_os = "android"))]
     Update,
@@ -204,6 +210,10 @@ struct App {
     res_bar: bool,
     /// The item the character window's Misc tab tells about: kind, alignment, ID level.
     info: Option<(usize, u8, u8)>,
+    /// Or the spell or companion it tells about (no item then).
+    page: Option<stats::Page>,
+    /// When the character window was last drawn, for Play Time.
+    played: Option<f64>,
     /// Exchange Items: the loaded character and the other, until saved or cancelled.
     swap: Option<Box<[Character; 2]>>,
     /// The monster group the controlled character targets (gv1E66 @4; keys 1-4).
@@ -346,6 +356,8 @@ impl App {
             press: None,
             room: None,
             automap_at: game::Pos::default(),
+            page: None,
+            played: None,
         }
     }
 
@@ -457,6 +469,7 @@ impl App {
         }
         self.game = Some(g);
         self.heard = 0;
+        (self.played, self.page) = (None, None);
         self.sel = 0;
         self.building = None;
         self.screen = Screen::Town;
@@ -638,33 +651,35 @@ impl App {
     /// Character creation (frmCreateChar).
     fn create(&mut self, desk: &mut Desk, ctx: &egui::Context, d: &GameData) {
         const F: &str = "frmCreateChar";
-        if desk.state(F, "cmbSex").sel.is_none() {
-            desk.state(F, "cmbSex").sel = Some(0);
-            desk.state(F, "cmbRace").sel = Some(0);
+        // No race at first (sub1F7D): the stats blank, Sex and Alignment off. Picking one
+        // (cmbRace_Click) sets its stats, the first sex if none yet, and the first
+        // alignment it allows.
+        let race = desk.state(F, "cmbRace").sel.filter(|&r| r < d.races.len());
+        if race.is_some() && desk.state(F, "draft").sel != race {
+            desk.state(F, "draft").sel = race;
+            desk.state(F, "cmbAlignment").sel = Some(0);
+            desk.state(F, "cmbSex").sel.get_or_insert(0);
+            self.draft.stats = game::start_stats(d, race.unwrap_or(0));
         }
-        let dr = &mut self.draft;
-        let race = desk.state(F, "cmbRace").sel.unwrap_or(0).min(d.races.len() - 1);
-        if race != dr.race {
-            dr.race = race;
-            dr.stats = game::start_stats(d, race);
-        }
+        let (on, dr) = (race.is_some(), &mut self.draft);
+        let r = race.unwrap_or(0);
         dr.female = desk.state(F, "cmbSex").sel == Some(1);
-        let aligns: Vec<u8> = (0..3).filter(|a| d.races[race].alignments & (1 << a) != 0).collect();
-        let a = desk.state(F, "cmbAlignment").sel.unwrap_or(aligns.iter().position(|&a| a == 1).unwrap_or(0)).min(aligns.len().saturating_sub(1));
-        desk.state(F, "cmbAlignment").sel = Some(a);
+        let aligns: Vec<u8> = (0..3).filter(|a| d.races[r].alignments & (1 << a) != 0).collect();
+        let a = desk.state(F, "cmbAlignment").sel.unwrap_or(0).min(aligns.len().saturating_sub(1));
         dr.alignment = aligns.get(a).copied().unwrap_or(1);
-        let r = &d.races[race];
-        let base = game::start_stats(d, race);
-        let left = r.stat_points - dr.stats.iter().zip(base).map(|(s, b)| s - b).sum::<i16>();
+        let rc = &d.races[r];
+        let base = game::start_stats(d, r);
+        let left = rc.stat_points - dr.stats.iter().zip(base).map(|(s, b)| s - b).sum::<i16>();
         let mut v = View::default();
         v.items("cmbRace", d.races.iter().map(|r| r.name.clone()).collect());
-        v.items("cmbSex", game::SEXES.iter().map(|&s| d.t(s).to_string()).collect());
-        v.items("cmbAlignment", aligns.iter().map(|&a| d.t(game::ALIGNMENTS[usize::from(a)]).to_string()).collect());
-        v.text("lblPoints", left.to_string());
+        v.items("cmbSex", game::SEXES.iter().map(|&s| d.t(s).to_string()).collect()).enable("cmbSex", on);
+        v.items("cmbAlignment", aligns.iter().filter(|_| on).map(|&a| d.t(game::ALIGNMENTS[usize::from(a)]).to_string()).collect()).enable("cmbAlignment", on);
+        v.text("lblPoints", if on { left.to_string() } else { String::new() });
         // A stat may go down to the race's minimum, each step a point back, as in the original.
         for i in 0..6 {
-            v.text(&format!("pnlPanel({i})"), dr.stats[i].to_string()).text(&format!("lblStatInfo({i})"), format!("({}-{})", r.stat_min[i], r.stat_max[i]));
-            v.enable(&format!("cmdAdd({i})"), left > 0 && dr.stats[i] < r.stat_max[i]).enable(&format!("cmdSubtract({i})"), dr.stats[i] > r.stat_min[i]);
+            v.text(&format!("pnlPanel({i})"), if on { dr.stats[i].to_string() } else { String::new() });
+            v.text(&format!("lblStatInfo({i})"), if on { format!("({}-{})", rc.stat_min[i], rc.stat_max[i]) } else { String::new() });
+            v.enable(&format!("cmdAdd({i})"), on && left > 0 && dr.stats[i] < rc.stat_max[i]).enable(&format!("cmdSubtract({i})"), on && dr.stats[i] > rc.stat_min[i]);
             // On touch, row-high buttons either side of the number: down, value, up, range.
             if desk.touch {
                 let y = desk.rect(F, &format!("pnlPanel({i})"))[1];
@@ -672,15 +687,16 @@ impl App {
                 v.rect(&format!("cmdAdd({i})"), [127, y - 4, 23, 26]).rect(&format!("lblStatInfo({i})"), [152, y + 2, 33, 16]);
             }
         }
-        // The guilds, one a line; those the character could join now in black.
+        // The guilds that take the race, one a line (sub1EBA): bold when the character could
+        // join now, italic when its alignment is wrong. "<NONE>" before a race.
         let g0 = desk.rect(F, "lblGuild(0)");
-        for (i, gd) in d.guilds.iter().enumerate() {
+        for (i, gd) in d.guilds.iter().filter(|gd| on && gd.races & (1 << r) != 0).enumerate() {
             let k = format!("lblGuild({i})");
             if i > 0 {
                 v.clone_rect("lblGuild(0)", i as u16, [g0[0], g0[1] + g0[3] * i as i32, g0[2], g0[3]]);
             }
-            let ok = gd.races & (1 << race) != 0 && gd.alignments & (1 << dr.alignment) != 0 && (0..6).all(|s| dr.stats[s] >= gd.stat_req[s]);
-            v.text(&k, gd.name.clone()).fore(&k, if ok { Color32::BLACK } else { Color32::from_gray(128) });
+            let aligned = gd.alignments & (1 << dr.alignment) != 0;
+            v.text(&k, gd.name.clone()).bold(&k, aligned && (0..6).all(|s| dr.stats[s] >= gd.stat_req[s])).italic(&k, !aligned);
         }
         let ev = desk.window(ctx, F, v, true);
         if let Some(i) = ev.index("cmdAdd") {
@@ -699,18 +715,23 @@ impl App {
         if ev.click("cmdExit") || ev.closed {
             self.screen = Screen::Menu;
         }
+        // '"' can't be typed in the name (txtName_KeyPress); Enter goes on to the race box.
+        desk.state(F, "txtName").text.retain(|c| c != '"');
         let name = desk.state(F, "txtName").text.trim().to_string();
-        // Enter saves at a keyboard; on a touch screen it only puts the keyboard away.
-        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
-        if enter && desk.touch {
-            desk.focus = None;
+        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && desk.focus.as_deref() == Some("frmCreateChar.txtName") {
+            desk.focus = Some(format!("{F}.cmbRace"));
         }
-        if ev.click("cmdSave") || (enter && !desk.touch && !name.is_empty()) {
+        if ev.click("cmdSave") {
             if name.is_empty() {
                 return self.boxes.push((d.t(0x921e_0cc4).into(), d.t(0xe39e_7d93).into()));
             }
+            if name.contains('|') {
+                return self.boxes.push((d.t(0x6255_8b51).into(), d.t(0xbdbe_b5a4).into()));
+            }
+            let Some(race) = race else { return self.boxes.push((d.t(0xaa7b_1036).into(), d.t(0xed3e_437d).into())) };
             if game::saved(&saves()).contains(&name) {
-                return self.boxes.push((d.t(0x1606_cd29).into(), format!("{}\"{name}\"{}\n{}", d.t(0x2455_44d2), d.t(0x2e4d_ab6e), d.t(0xe341_caf9))));
+                return self.boxes.push((d.t(0x1606_cd29).into(), format!("{}\"{name}\"{}
+{}", d.t(0x2455_44d2), d.t(0x2e4d_ab6e), d.t(0xe341_caf9))));
             }
             if let Err(e) = Character::new(d, &name, race, female, alignment, stats) {
                 return self.say(e);
@@ -732,6 +753,7 @@ impl App {
         match Character::new(d, name, dr.race, dr.female, dr.alignment, dr.stats) {
             Ok(mut ch) => {
                 ch.password = password.trim().to_string();
+                ch.created = today();
                 match ch.save(&saves()) {
                     Ok(()) => {
                         let mut h = Hall::load(&saves(), today());
@@ -896,7 +918,15 @@ impl App {
                     v.clone_rect(&format!("pnlItem({})", 40 * side), k as u16, [row[0], row[3] * i as i32, row[2], row[3]]);
                 }
                 let key = format!("pnlItem({k})");
-                v.text(&key, format!("{}. {}", i + 1, c.items.get(i).map_or(String::new(), |h| ddj_rules::magic::item_name(d, h))));
+                // sub0F61 modes 1 and 2: "¤ " before a worn item, the pack's bold and italic;
+                // the row clicked last on each side in blue (pnlItem_Click).
+                let h = c.items.get(i);
+                let known = h.filter(|h| h.id == 0);
+                v.text(&key, format!("{} {}. {}", if h.is_some_and(|h| h.equipped) { "\u{a4}" } else { " " }, i + 1, h.map_or(String::new(), |h| ddj_rules::magic::item_name(d, h))));
+                v.bold(&key, known.is_some_and(|h| d.items[h.item].w(13) > 0 || h.charges > 0)).italic(&key, known.is_some_and(|h| d.items[h.item].w(40) != 0));
+                if desk.state(F, &format!("picked{side}")).sel == Some(k) {
+                    v.fore(&key, Color32::from_rgb(0, 0, 255));
+                }
                 v.scroll(&key, &format!("vsbItems({side})"), row[3] as f32, 40 - rows);
                 if i < c.items.len() {
                     v.drag(&key, win::Drag(4, side, i));
@@ -905,9 +935,28 @@ impl App {
         }
         v.text("pnlPanel(2)", format!("{}{}{}", d.t(0x4afb_bf32), d.t(0x0269_a8c1), d.t(0x0ce7_a580)));
         let ev = desk.window(ctx, F, v, true);
+        let row_of = |k: &str| k.strip_prefix("pnlItem(").and_then(|r| r.trim_end_matches(')').parse::<usize>().ok());
+        if let Some(k) = ev.clicked.as_deref().and_then(row_of) {
+            desk.state(F, &format!("picked{}", k / 40)).sel = Some(k);
+        }
         if let Some((k, win::Drag(kind, side, slot))) = ev.dropped.clone() {
-            let target = k.strip_prefix("pnlItem(").and_then(|r| r.trim_end_matches(')').parse::<usize>().ok());
+            let target = row_of(&k);
+            if let (4, Some(t)) = (kind, target) {
+                desk.state(F, &format!("picked{}", t / 40)).sel = Some(t);
+            }
             match (kind, target) {
+                // On the same side the pack is reordered; only guild items stay put.
+                (4, Some(t)) if t / 40 == side => {
+                    let c = &mut sw[side];
+                    let guild = |c: &Character, s: usize| c.items.get(s).is_some_and(|h| (500..512).contains(&d.items[h.item].w(10)));
+                    if slot != 0 && t % 40 != 0 && guild(&*c, t % 40) {
+                        self.boxes.push((d.t(0x6255_8b51).into(), d.t(0xaed2_8612).into()));
+                    } else if slot != 0 && t % 40 != 0 && guild(&*c, slot) {
+                        self.boxes.push((d.t(0x6255_8b51).into(), d.t(0xd963_d4b7).into()));
+                    } else {
+                        c.swap_items(slot, t % 40);
+                    }
+                }
                 (4, Some(t)) if t / 40 != side => {
                     let [a, b] = &mut **sw;
                     let (src, dst) = if side == 0 { (a, b) } else { (b, a) };
@@ -1150,6 +1199,8 @@ impl App {
                     Deed::CleanLog => Some(0x8cf3_cd66),
                     Deed::CleanLogText(_) => Some(0xfb87_937f),
                     Deed::Forfeit(_) => Some(0x6a45_dbf2),
+                    Deed::Kick(..) => Some(0xd4e5_c735),
+                    Deed::ClearMessages => Some(0xedac_2d1a),
                     #[cfg(any(windows, target_os = "android"))]
                     Deed::Update => None,
                 };
@@ -1179,6 +1230,13 @@ impl App {
                         Deed::Drop(i, slot) => {
                             g.party[i].items.remove(slot);
                         }
+                        // Let go, unless it turns on the party (cmdCompanion_Click).
+                        Deed::Kick(i, k) => {
+                            if !g.turn_companion(d, i, k, false) && k < g.party[i].companions.len() {
+                                g.party[i].companions.remove(k);
+                            }
+                        }
+                        Deed::ClearMessages => desk.state("frmCharStat4", "cleared").top = g.log.len(),
                         Deed::Forfeit(i) => {
                             let before = g.party[i].level();
                             match g.party[i].forfeit(d, t) {
@@ -1268,6 +1326,7 @@ impl App {
             Dialog::CastOn(who, s, mode, names) => self.cast_on(desk, ctx, d, t, who, s, mode, &names),
             Dialog::Swap => self.swap_items(desk, ctx, d),
             Dialog::Sync => self.sync_dialog(desk, ctx),
+            Dialog::CompName(i, k) => self.comp_name(desk, ctx, d, i, k),
             Dialog::Clash => self.clash(desk, ctx, d),
         };
         if close && self.dialog.as_ref() == Some(&dlg) {
@@ -1307,7 +1366,7 @@ impl App {
             _ => format!("Last synced on {}", s.cfg.last),
         };
         v.text("lblLabel(9)", "Cloud Saves").text("cmdCommand(1)", "Cloud &Saves...").text("cmdCommand(2)", "S&ync Now").enable("cmdCommand(2)", s.on() && !s.busy());
-        v.text("lblBackup", status).text("lblLabel(2)", "Courier New").text("lblLabel(3)", "MS Sans Serif");
+        v.text("lblBackup", status).text("lblLabel(2)", "Courier New (8.25)").text("lblLabel(3)", "MS Sans Serif (8.25)");
         let ev = desk.window(ctx, F, v, true);
         // Turning sound effects on, or moving their volume, plays one at the new volume
         // (chkCheck_Click, hsbVolume_Scroll).
@@ -1665,7 +1724,7 @@ impl App {
         self.party_window(desk, ctx, d, t);
         self.stats_window(desk, ctx, d, t);
         self.objects_window(desk, ctx, d, t);
-        self.messages_window(desk, ctx);
+        self.messages_window(desk, ctx, d);
         if self.screen == Screen::Dungeon && (self.automap_open || desk.shell) {
             self.automap_window(desk, ctx, d);
         }

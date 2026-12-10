@@ -785,6 +785,7 @@ impl Game {
                 } else {
                     format!("{}{}{}{}", self.quoted(j), data.t(0xafaf_3048), data.t(if self.party[j].female { 0xf4b4_8d8c } else { 0xfdd2_b0cb }), data.t(0x92a3_3eda))
                 };
+                self.party[j].mon_quests += 1;
                 self.say(line);
             }
         }

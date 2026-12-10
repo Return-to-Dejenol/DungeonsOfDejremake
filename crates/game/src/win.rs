@@ -53,6 +53,7 @@ pub struct View<'a> {
     fore: HashMap<String, Color32>,
     back: HashMap<String, Color32>,
     bold: HashMap<String, bool>,
+    italic: HashMap<String, bool>,
     items: HashMap<String, Vec<String>>,
     pics: HashMap<String, (TextureId, Rect)>,
     drags: HashMap<String, Drag>,
@@ -99,12 +100,12 @@ impl<'a> View<'a> {
         self.fore.insert(k.into(), c);
         self
     }
-    pub fn back(&mut self, k: &str, c: Color32) -> &mut Self {
-        self.back.insert(k.into(), c);
-        self
-    }
     pub fn bold(&mut self, k: &str, on: bool) -> &mut Self {
         self.bold.insert(k.into(), on);
+        self
+    }
+    pub fn italic(&mut self, k: &str, on: bool) -> &mut Self {
+        self.italic.insert(k.into(), on);
         self
     }
     pub fn items(&mut self, k: &str, v: Vec<String>) -> &mut Self {
@@ -156,6 +157,8 @@ impl<'a> View<'a> {
 pub struct Ev {
     pub clicked: Option<String>,
     pub double: Option<String>,
+    /// A right click (the original's MouseDown with Button 2).
+    pub right: Option<String>,
     /// A list or combo whose selection changed, or a tab strip's new tab.
     pub changed: Option<String>,
     pub dropped: Option<(String, Drag)>,
@@ -678,7 +681,7 @@ impl Desk {
         let enabled = v.enabled.get(k).copied().unwrap_or(num(pr, "Enabled").unwrap_or(1) != 0);
         let fore = v.fore.get(k).copied().unwrap_or_else(|| num(pr, "ForeColor").map_or(Color32::BLACK, vb));
         let ink = if enabled { fore } else { SHADOW };
-        let ft = Ft { bold: v.bold.get(k).copied().unwrap_or(font(pr, &c.kind).bold), ..font(pr, &c.kind) };
+        let ft = Ft { bold: v.bold.get(k).copied().unwrap_or(font(pr, &c.kind).bold), italic: v.italic.get(k).copied().unwrap_or(font(pr, &c.kind).italic), ..font(pr, &c.kind) };
         let align = num(pr, "Alignment").unwrap_or(0) as u8;
         let id = ui.scope_id().with((form, k));
         let back_of = |dflt: Color32| v.back.get(k).copied().unwrap_or_else(|| num(pr, "BackColor").map_or(dflt, vb));
@@ -745,6 +748,9 @@ impl Desk {
         }
         if enabled && resp.double_clicked() {
             ev.double = Some(k.to_string());
+        }
+        if enabled && resp.secondary_clicked() {
+            ev.right = Some(k.to_string());
         }
         let down = enabled && resp.is_pointer_button_down_on();
         let paint_here = |cv: &Cv, rr: Rect, v: &mut View| {
@@ -948,6 +954,12 @@ impl Desk {
                             }
                         }
                     });
+                }
+                // MaxLength, as the form sets it (frmCreateChar's name: 30).
+                if let Some(m) = num(pr, "MaxLength").filter(|&m| m > 0)
+                    && st.text.chars().count() > m as usize
+                {
+                    st.text = st.text.chars().take(m as usize).collect();
                 }
                 let typed = if v.masks.contains(k) { "*".repeat(st.text.chars().count()) } else { st.text.clone() };
                 let shown = typed + if focused && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0 { "|" } else { "" };

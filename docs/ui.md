@@ -313,9 +313,50 @@ Taken while building; reviewed at play-test.
   original's Space ("no action this round") has no key. The frmInteract lists still
   can't take a typed name.
 
+- **Character windows** (2026-12-09, as FRMCHAR1, FRMCHAR3, FRMCHAR4, frmCreateChar and
+  frmExchange):
+  - Stats: Spell Level is half the guild level rounded up; stats show the worn modifiers
+    and are bold once the natural value reaches the race's maximum + 5; the seven
+    ailment labels (Poisoned, Diseased, Paralyzed, Levitating, Invisible, See
+    Invisible, Protected). Char, Guild, Look and Misc print on the tab's picture as
+    sub151C does: Char's kills, deaths, complications, quests, A/D by guild, stats and
+    items, time, date, play time, created on, natural (modified) stats, total
+    experience and gold (new save fields: deaths, complications, monster and item
+    quests, play time, created); Guild's guilds, the Hall's Total Skill, the current
+    guild and each ability "N from <guild>"; Look's everyone here (name, guild, level,
+    hits).
+  - Misc also shows a spell's Info page (Objects & Spells' Info) and a companion's
+    (double-click its portrait; `companion_info`, and `creature_info` for Confinement's
+    "STORE:" page), with its portrait. `experience_report` is the F5 report ("You need
+    N more experience and N gold for level L.", the quest) for the toolbar and F5.
+  - Objects & Spells: "¤" for worn items, bold (known, with charges) and italic (known,
+    cursed); the picked item and spell row in blue; double-click uses an item or casts
+    a spell; items dragged onto another slot change places, onto a button press it;
+    Equip moves to the next slot; nothing while paralysed; Use and Cast refuse in the
+    city with the original's lines; the hands are ignored by Drop. The spell box takes
+    typing (prefix lookup, "Spell not found!", "Spell name is ambiguous!"), Enter casts,
+    Esc leaves, a dropped spell fills it; any column picks the row; Cast is always live.
+  - Companions: "1. (Giant Centipede)" or `1. "Name"`, "No Companions"; the 1-4 buttons
+    kick one out (Kick Out Companion, the bound warning; a bound one may turn on the
+    party, `Game::turn_companion`); its name renames it (COMPNAME, a save field);
+    right-click in the dungeon attacks it; drag one onto another to swap; the carry
+    line "Carrying Companion #2.".
+  - Buffers: a click in the dungeon uses the buffer. Messages: double-click asks Clear
+    Message Window? Character creation: no race at first, only the race's guilds (bold
+    joinable, italic wrong alignment), 30-character names without '"', '|' refused,
+    Enter goes to the race box. Exchange: "¤ 1. Item", the styles, the picked row in
+    blue, same-side drops reorder the pack. Options: "Courier New (8.25)".
+  - Taken while building (2026-12-09): ability ratings are the remake's (its ability
+    rules differ from fn11E9), at least 1, from the guild giving the best; the Char
+    tab's Time and Date are UTC like the guild log's; Created on is blank and play time
+    starts at 0 for characters made before; a companion page's A/D are its monster's
+    (companions keep none of their own); Look lists the party (the original listed the
+    players online in the room); a drop past the last item moves it to the end (the
+    pack closes up). The original's bug fixed: a mass spell's Resists/Only Affects
+    line indexed the raw effect value (an error); the remake takes it less 200.
+
 ## Not done yet
 
-- The Look tab is sparse.
 - Window positions are not saved per character as the original saved them.
 - Not matched yet: the store's inner sunken list boxes; Windows 95 title bars are drawn from memory
   (the comparison host draws Windows 11 ones).
