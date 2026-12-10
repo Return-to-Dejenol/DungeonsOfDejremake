@@ -4,7 +4,7 @@
 
 use ddj_rules::{
     Tuning,
-    ai::{Act, Target},
+    ai::Act,
     game::{self, Life},
     magic,
     mdr::{GameData, Words},
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use ddj_extract::forms::Val;
 use eframe::egui::{self, Color32, Rect, pos2, vec2};
 
-use crate::{App, Deed, Dialog, Screen, art, win::{Desk, Drag, View}};
+use crate::{App, Deed, Dialog, art, win::{Desk, Drag, View}};
 
 const SEL_BACK: Color32 = Color32::from_rgb(0, 0, 128);
 
@@ -570,7 +570,8 @@ impl App {
             _ => String::new(),
         };
         v.text("lblCarryInfo", carry).show("cmdCompanion(0)", false);
-        let ev = desk.window(ctx, F, v, false);
+        let mut ev = desk.window(ctx, F, v, false);
+        self.pressed(F, &mut ev);
         // An item dragged from the bank's list comes back into the pack.
         if let Some((_, Drag(6, m, k))) = ev.dropped.clone()
             && m == sel
@@ -614,22 +615,14 @@ impl App {
             }
             _ => {}
         }
-        if ev.click("cmdCast")
-            && let Some(s) = desk.state(F, "spells").sel
-        {
-            let target = if magic::kind(&d.spells[s]).is_some_and(|k| matches!(k, magic::Magic::Damage | magic::Magic::MassDamage | magic::Magic::Sleep)) { Target::Strongest } else { Target::LowestAlly };
-            match (g.fight.as_mut(), sel) {
-                (Some(f), 0) => {
-                    f.order = Some(Act::Cast(s, target));
-                    msg = format!("You will cast {} next round.", d.spells[s].name);
-                }
-                (Some(_), _) => msg = "Allies cast by their macros in combat.".into(),
-                (None, _) => magic::cast(g, d, t, sel, s, target),
-            }
-        }
         if ev.clicked.is_some() {
             self.say(msg);
             self.persist();
+        }
+        if ev.click("cmdCast")
+            && let Some(s) = desk.state(F, "spells").sel
+        {
+            self.cast_spell(desk, d, t, sel, s);
         }
     }
 
@@ -671,7 +664,7 @@ impl App {
                     Some(Act::Fight(_)) => "Fight".into(),
                     Some(Act::Defend) => "Defend".into(),
                     Some(Act::Run) => "Run".into(),
-                    Some(Act::Cast(s, _)) => d.spells[s].name.clone(),
+                    Some(Act::Cast(s, _)) => format!("\"{}\"", d.spells[s].name),
                     Some(Act::Open) => "Open".into(),
                     Some(_) => "Other".into(),
                 },
@@ -685,8 +678,7 @@ impl App {
             v.fore(&format!("lblHits({i})"), if m.hp * 2 >= m.max_hp { Color32::from_rgb(0, 128, 0) } else { Color32::from_rgb(192, 0, 0) });
             v.fore(&format!("lblStatus({i})"), if status(m) == "OK" { Color32::BLACK } else { Color32::from_rgb(192, 0, 0) });
         }
-        let town = self.screen == Screen::Town;
-        v.enable("cmdCommand(0)", sel > 0 && g.party[sel].alive()).enable("cmdCommand(2)", town && sel > 0);
+        v.enable("cmdCommand(0)", sel > 0 && g.party[sel].alive());
         let (b1, b2) = (desk.rect(F, "cmdCommand(1)"), desk.rect(F, "cmdCommand(2)"));
         // The remake's four buttons between Options and a narrower Leave.
         let leave = b2[2] / 2;
@@ -699,16 +691,43 @@ impl App {
             v.text(&format!("cmdCommand({k})"), cap).enable(&format!("cmdCommand({k})"), on);
             x += unit * wide + 2;
         }
-        let ev = desk.window(ctx, F, v, false);
+        let mut ev = desk.window(ctx, F, v, false);
+        self.pressed(F, &mut ev);
+        // A row double-clicked is Switch To (lblName_DblClick).
+        let double = ev.double.as_deref().and_then(|k| ["lblName", "lblHits", "lblSpells", "lblStatus", "lblOption"].iter().find_map(|b| k.strip_prefix(b))).and_then(|k| k.trim_matches(['(', ')']).parse::<usize>().ok());
         for base in ["lblName", "lblHits", "lblSpells", "lblStatus", "lblOption"] {
             if let Some(i) = ev.index(base) {
                 self.sel = usize::from(i);
             }
         }
         let g = self.game.as_mut().unwrap();
-        match ev.index("cmdCommand") {
+        // An item, or a bank item, dropped on a row goes to that member (lblName_DragDrop);
+        // not in a hostile fight.
+        if let Some((k, Drag(kind @ (1 | 6), from, slot))) = ev.dropped.clone()
+            && let Some(to) = k.split_once('(').and_then(|(_, i)| i.trim_end_matches(')').parse::<usize>().ok()).filter(|&to| to < n && from < n)
+        {
+            if g.fight.as_ref().is_some_and(|f| !f.peaceful) {
+                g.log.push(d.t(0xc8e0_6f01).into());
+            } else if kind == 6 {
+                // From the bank to the pack, then on to the row's member.
+                match g.party[from].unstash(d, slot) {
+                    Err(e) => self.boxes.push((String::new(), e)),
+                    Ok(()) if to != from => {
+                        let last = g.party[from].items.len() - 1;
+                        g.give_to(d, from, to, 0, Some(last));
+                    }
+                    Ok(()) => {}
+                }
+                desk.state("frmCityBank", "lstItems").sel = None;
+            } else if to != from {
+                g.give_to(d, from, to, 0, Some(slot));
+            }
+            self.persist();
+            return;
+        }
+        match ev.index("cmdCommand").or(double.map(|_| 0)) {
             Some(0) => {
-                g.switch_to(sel);
+                g.switch_to(double.unwrap_or(sel));
                 self.sel = 0;
             }
             Some(1) => self.dialog = Some(Dialog::Macros(sel)),
@@ -719,11 +738,16 @@ impl App {
                 g.reorder(sel, self.sel);
                 self.persist();
             }
+            // Leave (sub1547): not with monsters about in the dungeon, never the leader;
+            // it asks first.
             Some(2) => {
-                if let Some(c) = g.dismiss(sel) {
-                    let _ = c.save(&crate::saves());
-                    self.sel = 0;
-                    self.persist();
+                let name = format!("\"{}\"", g.party[sel].name);
+                if g.pos().floor > 0 && g.fight.is_some() {
+                    g.log.push(format!("{name}{}", d.t(0xb067_6081)));
+                } else if sel == 0 {
+                    g.log.push(d.t(0x7523_d743).into());
+                } else {
+                    self.dialog = Some(Dialog::Confirm(format!("{}{name}{}", d.t(0x54e0_98d6), d.t(0xfe5e_5516)), Deed::Leave(sel)));
                 }
             }
             _ => {}
@@ -737,7 +761,11 @@ impl App {
         let mut v = View::default();
         // The level shown: the last known while lost; with Auto Change Lev the party's,
         // else it stays (medDrawCursor).
-        let floor = if g.lost.level { g.lost.floor } else if g.lead().panel.auto_level || self.automap_floor == 0 { p.floor } else { self.automap_floor };
+        // With it the map turns back to the party's level as the party moves; Shift with ,
+        // and . turn it a level (fn14CB).
+        let follow = self.automap_floor == 0 || g.lead().panel.auto_level && p != self.automap_at;
+        self.automap_at = p;
+        let floor = if g.lost.level { g.lost.floor } else if follow { p.floor } else { self.automap_floor };
         self.automap_floor = floor;
         v.caption = Some(format!("{} {floor})", d.t(0x3ea0_825e)));
         let size = desk.size("frmAutoMap");
