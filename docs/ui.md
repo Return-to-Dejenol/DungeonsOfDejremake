@@ -146,9 +146,8 @@ Taken while building; reviewed at play-test.
   monster plurals (fn0E23), "Character 2 of 3", the Hall of Records' words and its
   holders, the creation and delete boxes, the main window's lines.
 - **Not matched yet**, where the remake's rules differ: the Seer's per-target fees,
-  raising when the dead character is run, Exit from anywhere, level titles in
-  lblGuildInfo (the titles exist: `hall::title`), the character list's level, guild and
-  status, and item alignment markers.
+  level titles in lblGuildInfo (the titles exist: `hall::title`), and item alignment
+  markers.
 
 ## Ported from the stubs (2026-11-15, owner: everything but carrying)
 
@@ -192,7 +191,8 @@ Taken while building; reviewed at play-test.
   original records them (sighted groups not disguised, deaths, loot and its monster,
   store identifies, uncurses and restocks), started with the original's ten monsters and
   cheap items; the original's pages, the portrait (Asmodeus's face), search, and the
-  entry count. Not hooked yet: re-identifying an item given or taken from the bank.
+  entry count; an item given or taken from the bank that its new holder knows better
+  (2026-12-09).
 
 - **Sounds** (2026-11-16, owner: as native): the original's effects by number at its own
   calls (sub09DE's table, gv20CA): swings by weapon, hits, criticals and backstabs, the
@@ -310,8 +310,7 @@ Taken while building; reviewed at play-test.
   Paralysis cured the caster whatever was picked; it cures the one picked (a bug fixed).
   A swap past the last item (the remake's pack closes up) takes the last slot. A body not
   in the party is raised only out of a fight. Space stays the remake's Pause, so the
-  original's Space ("no action this round") has no key. The frmInteract lists still
-  can't take a typed name.
+  original's Space ("no action this round") has no key.
 
 - **Character windows** (2026-12-09, as FRMCHAR1, FRMCHAR3, FRMCHAR4, frmCreateChar and
   frmExchange):
@@ -355,9 +354,52 @@ Taken while building; reviewed at play-test.
     pack closes up). The original's bug fixed: a mass spell's Resists/Only Affects
     line indexed the raw effect value (an error); the remake takes it less 200.
 
+- **Menus and keys** (2026-12-09, as frmMenu, frmMain, fn14CB and VB's buttons):
+  - Run resumes where the character was saved, dungeon included, with its hits and spell
+    points as saved (owner call), its play windows where it left them (the record's
+    window table); the party saved with it comes back with mdrmulLoadParty's "AUTOLOAD
+    PARTY:" lines (not on its level and area, dead, oppositely aligned, or "is now a
+    member of your party."). A dead character run comes back dead (mdrcharIsDead): in
+    the morgue it is asked "Welcome to the morgue!" (the fee, the guild paying at level
+    5 or under, the chance) or told one pulled from Rock can't be helped; lying below it
+    gets the morgue window with Wait for Rescue and "You are Dead..." in Messages.
+  - Exit and the window's close box ask "Exit Mordor?" (EXIT), refused with monsters
+    about ("Cannot exit while monsters are in the area!"); Q asks "Exit to Main Menu?"
+    anywhere out of a fight. The toolbar's gold is the character's purse and bank.
+  - Every window: Enter presses its Default button, Esc its Cancel button, Alt with an
+    underlined letter its button, check box or label (in the play windows fn14CB's own
+    Alt keys come first); a dialog's first box takes the typing. Esc elsewhere brings the
+    city or dungeon window forward. frmInteract's name box takes a typed name (exact or
+    the one prefix), else flashes "Not Found!" or "ambiguous!".
+  - F2 Look, F3 Stats, F4 Resist., F6 Char, F7 Guild, F9 Buffers and Ctrl with S R C G L
+    B M pick the character window's tabs, Ctrl with I P O Objects & Spells'; F5 and the
+    toolbar's second button give the experience report, F8 the AutoMap, F10 the Control
+    Panel, Alt+O Party Options (the macro editor); Shift+F6 adds the character to
+    CHARSTAT.TXT beside the saves as the original wrote it.
+  - Print AutoMap (Alt+R): there is no printer, so the AutoMap window as it shows is
+    saved as AUTOMAP<level>.BMP beside the saves, a picture to print; the original's
+    refusals stand.
+  - About: "Version 1.1 (Last Edited 7/6/95)"; Credits... opens frmCredits with the
+    original's names, a list lit green every 2 seconds with a sound. The first run shows
+    the Welcome! box; frmWelcome shows for 3 seconds at start. Minimized, the music and
+    the timers stop. Deleting a Guildmaster gives the guild its original one back
+    ("was appointed GuildMaster."). The Character List reads "Name (Level N Guild)",
+    " [DEAD]", "<NONE>". Confinement's Info buttons and ID show the companion page. A
+    worn cursed item asks "Drop the ...?" before it is refused.
+  - Taken while building (2026-12-09): the close box asks "Exit Mordor?" (the original
+    refused it with a box whose words the imported text lacks); the "Last Edited" date
+    is the shareware's (7/6/95, the only date the imported text has); the welcome
+    raise's question shows before the morgue's own "guild pays" box, which the raise
+    still gives; the loading window's status lines don't follow real loading (the
+    remake loads at once).
+
 ## Not done yet
 
-- Window positions are not saved per character as the original saved them.
+- The farewell box on exiting ("THANK YOU FOR PLAYING MORDOR!..."): its words are not in
+  the imported text (STRINGS.TXT is the shareware's), so it is left out.
+- The full-size AutoMap window: its size is in the window table MORDOR.EXE keeps as data
+  (m0104), not in the decompile; only the default size is drawn.
+- The shareware's Ordering Info and "Public Version" box (1995 ordering text).
 - Not matched yet: the store's inner sunken list boxes; Windows 95 title bars are drawn from memory
   (the comparison host draws Windows 11 ones).
 
